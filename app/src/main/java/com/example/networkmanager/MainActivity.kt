@@ -2,6 +2,7 @@ package com.example.networkmanager
 
 import android.content.Context
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
@@ -26,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -66,7 +68,19 @@ fun NetworkManagerApp(
     var interfaceName by remember { mutableStateOf(prefs.getString("iface", "wlan0") ?: "wlan0") }
 
     var devices by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    var blockedIps by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // Engel kuralları yeniden başlatınca silinir; liste yalnızca aynı açılışta geri yüklenir.
+    val bootCount = remember {
+        Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
+    }
+    var blockedIps by remember {
+        val saved = if (prefs.getInt("boot_count", -1) == bootCount) {
+            prefs.getStringSet("blocked_ips", emptySet())?.toSet() ?: emptySet()
+        } else {
+            emptySet()
+        }
+        mutableStateOf<Set<String>>(saved)
+    }
+    var isBusy by remember { mutableStateOf(false) }
     var deviceNames by remember {
         val map = mutableMapOf<String, String>()
         prefs.all.forEach { (key, value) ->
@@ -89,10 +103,36 @@ fun NetworkManagerApp(
     val subTextColor = if (isDarkMode) Color(0xFF9EB0A6) else Color(0xFF566B61)
     val borderColor = if (isDarkMode) GoldBorderDark else GoldBorderLight
 
+    // Engelli cihaz son taramada çıkmasa bile listede kalır.
     val filteredDevices = if (selectedTab == 0) {
         devices
     } else {
-        devices.filter { blockedIps.contains(it.first) }
+        blockedIps.map { ip -> devices.firstOrNull { it.first == ip } ?: (ip to "") }
+    }
+
+    fun saveBlocked(newSet: Set<String>) {
+        blockedIps = newSet
+        prefs.edit()
+            .putStringSet("blocked_ips", newSet)
+            .putInt("boot_count", bootCount)
+            .apply()
+    }
+
+    // Aynı anda tek işlem çalışır, hata olursa uygulama çökmez.
+    fun runTask(task: suspend () -> Unit) {
+        if (isBusy) return
+        isBusy = true
+        runAsync {
+            try {
+                task()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) { statusText = "Hata: ${e.message}" }
+            } finally {
+                withContext(Dispatchers.Main) { isBusy = false }
+            }
+        }
     }
 
     Surface(
@@ -205,7 +245,7 @@ fun NetworkManagerApp(
             Button(
                 onClick = {
                     statusText = "Ağ taranıyor..."
-                    runAsync {
+                    runTask {
                         val found = networkManager.getConnectedDevices(
                             interfaceName = interfaceName,
                             hideIpv6 = hideIpv6
@@ -219,6 +259,7 @@ fun NetworkManagerApp(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp),
+                enabled = !isBusy,
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     backgroundColor = EmeraldPrimary,
@@ -354,6 +395,7 @@ fun NetworkManagerApp(
                                             )
                                             Spacer(modifier = Modifier.width(4.dp))
                                             IconButton(
+                                                enabled = mac.isNotBlank(),
                                                 onClick = {
                                                     editingDeviceMac = mac
                                                     editingNameText = customName ?: ""
@@ -376,7 +418,7 @@ fun NetworkManagerApp(
                                             )
                                         }
                                         Text(
-                                            text = "MAC: $mac",
+                                            text = "MAC: ${mac.ifBlank { "bilinmiyor" }}",
                                             fontSize = 12.sp,
                                             color = subTextColor
                                         )
@@ -386,20 +428,20 @@ fun NetworkManagerApp(
                                 Spacer(modifier = Modifier.width(8.dp))
 
                                 Button(
+                                    enabled = !isBusy,
                                     onClick = {
-                                        runAsync {
+                                        runTask {
                                             val success = if (isBlocked) {
                                                 networkManager.unblockDevice(ip)
                                             } else {
                                                 networkManager.blockDevice(ip)
                                             }
-                                            if (success) {
-                                                withContext(Dispatchers.Main) {
-                                                    blockedIps = if (isBlocked) {
-                                                        blockedIps - ip
-                                                    } else {
-                                                        blockedIps + ip
-                                                    }
+                                            withContext(Dispatchers.Main) {
+                                                if (success) {
+                                                    saveBlocked(if (isBlocked) blockedIps - ip else blockedIps + ip)
+                                                    statusText = if (isBlocked) "$ip açıldı." else "$ip engellendi."
+                                                } else {
+                                                    statusText = "İşlem başarısız: $ip"
                                                 }
                                             }
                                         }
@@ -421,50 +463,4 @@ fun NetworkManagerApp(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Button(
-                onClick = {
-                    val ipsToReset = blockedIps.toList()
-                    runAsync {
-                        ipsToReset.forEach { ip ->
-                            networkManager.unblockDevice(ip)
-                        }
-                        withContext(Dispatchers.Main) {
-                            blockedIps = emptySet()
-                            statusText = "Tüm engeller kaldırıldı."
-                        }
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(46.dp),
-                shape = RoundedCornerShape(12.dp),
-                enabled = blockedIps.isNotEmpty(),
-                colors = ButtonDefaults.buttonColors(
-                    backgroundColor = GoldAccent,
-                    contentColor = Color(0xFF141414),
-                    disabledBackgroundColor = cardColor,
-                    disabledContentColor = subTextColor.copy(alpha = 0.5f)
-                )
-            ) {
-                Text(
-                    text = "Tüm Engelleri Sıfırla",
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-    }
-
-    if (showSettingsDialog) {
-        AlertDialog(
-            onDismissRequest = { showSettingsDialog = false },
-            backgroundColor = cardColor,
-            title = {
-                Text(
-                    text = "Ayarlar",
-                    color = GoldAccent,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-   
+            
