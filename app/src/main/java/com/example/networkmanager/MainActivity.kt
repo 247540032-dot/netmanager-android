@@ -463,4 +463,162 @@ fun NetworkManagerApp(
                 }
             }
 
-            
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Button(
+                onClick = {
+                    val ipsToReset = blockedIps.toList()
+                    runTask {
+                        val removed = ipsToReset.filter { networkManager.unblockDevice(it) }.toSet()
+                        withContext(Dispatchers.Main) {
+                            saveBlocked(blockedIps - removed)
+                            statusText = if (removed.size == ipsToReset.size) {
+                                "Tüm engeller kaldırıldı."
+                            } else {
+                                "${ipsToReset.size - removed.size} engel kaldırılamadı."
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp),
+                shape = RoundedCornerShape(12.dp),
+                enabled = blockedIps.isNotEmpty() && !isBusy,
+                colors = ButtonDefaults.buttonColors(
+                    backgroundColor = GoldAccent,
+                    contentColor = Color(0xFF141414),
+                    disabledBackgroundColor = cardColor,
+                    disabledContentColor = subTextColor.copy(alpha = 0.5f)
+                )
+            ) {
+                Text(
+                    text = "Tüm Engelleri Sıfırla",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+
+    if (showSettingsDialog) {
+        AlertDialog(
+            onDismissRequest = { showSettingsDialog = false },
+            backgroundColor = cardColor,
+            title = {
+                Text(
+                    text = "Ayarlar",
+                    color = GoldAccent,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Gece Modu", color = textColor)
+                        Switch(
+                            checked = isDarkMode,
+                            onCheckedChange = {
+                                isDarkMode = it
+                                prefs.edit().putBoolean("dark_mode", it).apply()
+                            },
+                            colors = SwitchDefaults.colors(checkedThumbColor = EmeraldPrimary)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("IPv6 Adreslerini Gizle", color = textColor)
+                        Switch(
+                            checked = hideIpv6,
+                            onCheckedChange = {
+                                hideIpv6 = it
+                                prefs.edit().putBoolean("hide_ipv6", it).apply()
+                            },
+                            colors = SwitchDefaults.colors(checkedThumbColor = EmeraldPrimary)
+                        )
+                    }
+
+                    Column {
+                        Text("Ağ Arayüzü (Örn: wlan0)", color = subTextColor, fontSize = 12.sp)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        OutlinedTextField(
+                            value = interfaceName,
+                            onValueChange = {
+                                interfaceName = it.trim()
+                                prefs.edit().putString("iface", it.trim()).apply()
+                            },
+                            singleLine = true,
+                            colors = TextFieldDefaults.outlinedTextFieldColors(
+                                textColor = textColor,
+                                focusedBorderColor = EmeraldPrimary,
+                                unfocusedBorderColor = borderColor
+                            )
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSettingsDialog = false }) {
+                    Text("Kapat", color = EmeraldPrimary, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    if (editingDeviceMac != null) {
+        AlertDialog(
+            onDismissRequest = { editingDeviceMac = null },
+            backgroundColor = cardColor,
+            title = {
+                Text(
+                    text = "Cihaz Adı",
+                    color = GoldAccent,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                OutlinedTextField(
+                    value = editingNameText,
+                    onValueChange = { editingNameText = it },
+                    placeholder = { Text("Örn: TV, Kardeşin Telefonu", color = subTextColor) },
+                    singleLine = true,
+                    colors = TextFieldDefaults.outlinedTextFieldColors(
+                        textColor = textColor,
+                        focusedBorderColor = EmeraldPrimary,
+                        unfocusedBorderColor = borderColor
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val mac = editingDeviceMac ?: return@TextButton
+                    val trimmed = editingNameText.trim()
+                    val updated = deviceNames.toMutableMap()
+                    if (trimmed.isEmpty()) {
+                        updated.remove(mac)
+                        prefs.edit().remove("name_$mac").apply()
+                    } else {
+                        updated[mac] = trimmed
+                        prefs.edit().putString("name_$mac", trimmed).apply()
+                    }
+                    deviceNames = updated
+                    editingDeviceMac = null
+                }) {
+                    Text("Kaydet", color = EmeraldPrimary, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingDeviceMac = null }) {
+                    Text("İptal", color = subTextColor)
+                }
+            }
+        )
+    }
+}
