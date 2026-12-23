@@ -30,7 +30,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// Saray Stili Renk Paleti (Zümrüt Yeşili + Mat Altın)
 val EmeraldPrimary = Color(0xFF2ECC71)
 val EmeraldDark = Color(0xFF1E8449)
 val GoldAccent = Color(0xFFD4AF37)
@@ -78,13 +77,12 @@ fun NetworkManagerApp(
         mutableStateOf(map.toMap())
     }
 
-    var selectedTab by remember { mutableStateOf(0) } // 0: Tümü, 1: Engellenenler
+    var selectedTab by remember { mutableStateOf(0) }
     var statusText by remember { mutableStateOf("Taramak için butona dokunun.") }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var editingDeviceMac by remember { mutableStateOf<String?>(null) }
     var editingNameText by remember { mutableStateOf("") }
 
-    // Tema Renkleri
     val bgColor = if (isDarkMode) Color(0xFF0E1311) else Color(0xFFF2F6F4)
     val cardColor = if (isDarkMode) Color(0xFF161F1B) else Color(0xFFFFFFFF)
     val textColor = if (isDarkMode) Color(0xFFF0F4F1) else Color(0xFF14211B)
@@ -108,7 +106,6 @@ fun NetworkManagerApp(
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
-            // Üst Başlık ve Altın Ayarlar Çarkı
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -148,7 +145,6 @@ fun NetworkManagerApp(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Özet Kartları (Aktif / Engelli)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -206,7 +202,6 @@ fun NetworkManagerApp(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Cihazları Tara Butonu
             Button(
                 onClick = {
                     statusText = "Ağ taranıyor..."
@@ -248,7 +243,6 @@ fun NetworkManagerApp(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Sekmeler (Tümü / Engellenenler)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -298,7 +292,6 @@ fun NetworkManagerApp(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Cihaz Listesi
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -430,7 +423,6 @@ fun NetworkManagerApp(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Tümünü Sıfırla Butonu
             Button(
                 onClick = {
                     val ipsToReset = blockedIps.toList()
@@ -464,4 +456,15 @@ fun NetworkManagerApp(
         }
     }
 
-    // Ayar
+    if (showSettingsDialog) {
+        AlertDialog(
+            onDismissRequest = { showSettingsDialog = false },
+            backgroundColor = cardColor,
+            title = {
+                Text(
+                    text = "Ayarlar",
+                    color = GoldAccent,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+   
