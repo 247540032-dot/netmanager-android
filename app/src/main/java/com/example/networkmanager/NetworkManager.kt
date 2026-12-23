@@ -1,5 +1,6 @@
 package com.example.networkmanager
 
+import android.content.Context
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
@@ -87,29 +88,24 @@ class NetworkManager {
     }
 
     fun startArpSpoof(
+        context: Context,
         targetIp: String,
         interfaceName: String = "wlan0"
     ): Pair<Boolean, String> {
         val gatewayIp = findGatewayIpAddress(interfaceName)
             ?: return Pair(false, "Gateway (modem) IP adresi bulunamadı.")
 
-        val arpspoofPaths = listOf(
-            "/system/bin/arpspoof",
-            "/system/xbin/arpspoof",
-            "/data/data/com.termux/files/usr/bin/arpspoof"
-        )
-        val arpspoofBin = arpspoofPaths.firstOrNull { File(it).exists() }
+        val nativeLibPath = "${context.applicationInfo.nativeLibraryDir}/libarpspoof.so"
+        if (!File(nativeLibPath).exists()) {
+            return Pair(false, "Dahili motor bulunamadı: $nativeLibPath")
+        }
 
         return try {
             enableIpForwarding()
-            if (arpspoofBin != null) {
-                val cmd = "$arpspoofBin -i $interfaceName -t $targetIp $gatewayIp"
-                val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
-                activeSpoofProcesses[targetIp] = proc
-                Pair(true, "ARP spoofing başlatıldı ($targetIp ↔ $gatewayIp)")
-            } else {
-                Pair(false, "Cihazda 'arpspoof' aracı kurulu değil.")
-            }
+            val cmd = "$nativeLibPath $interfaceName $targetIp $gatewayIp"
+            val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+            activeSpoofProcesses[targetIp] = proc
+            Pair(true, "ARP spoofing başlatıldı ($targetIp ↔ $gatewayIp)")
         } catch (e: Exception) {
             Pair(false, "Başlatılamadı: ${e.message}")
         }
@@ -119,11 +115,11 @@ class NetworkManager {
         return try {
             if (targetIp != null) {
                 activeSpoofProcesses.remove(targetIp)?.destroy()
-                runRootCommand("pkill -f \"arpspoof.*$targetIp\"")
+                runRootCommand("pkill -f \"libarpspoof.so.*$targetIp\"")
             } else {
                 activeSpoofProcesses.values.forEach { it.destroy() }
                 activeSpoofProcesses.clear()
-                runRootCommand("pkill -f arpspoof")
+                runRootCommand("pkill -f libarpspoof.so")
                 disableIpForwarding()
             }
             true
