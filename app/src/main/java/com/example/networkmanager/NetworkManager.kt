@@ -4,8 +4,13 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 
 class NetworkManager {
-    fun getConnectedDevices(): List<Pair<String, String>> {
-        val process = Runtime.getRuntime().exec(arrayOf("su", "-c", "ip neigh show dev wlan0"))
+    fun getConnectedDevices(
+        interfaceName: String = "wlan0",
+        hideIpv6: Boolean = true
+    ): List<Pair<String, String>> {
+        val process = Runtime.getRuntime().exec(
+            arrayOf("su", "-c", "ip neigh show dev $interfaceName")
+        )
         val devices = mutableListOf<Pair<String, String>>()
 
         BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
@@ -15,7 +20,12 @@ class NetworkManager {
                 }
                 val parts = line.trim().split("\\s+".toRegex())
                 if (parts.size >= 3 && parts[1] == "lladdr") {
-                    devices.add(parts[0] to parts[2])
+                    val ip = parts[0]
+                    val mac = parts[2]
+                    if (hideIpv6 && ip.contains(":")) {
+                        return@forEachLine
+                    }
+                    devices.add(ip to mac)
                 }
             }
         }
