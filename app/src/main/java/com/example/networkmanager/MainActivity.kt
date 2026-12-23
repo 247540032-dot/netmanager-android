@@ -1,6 +1,4 @@
-import os
-
-code = '''package com.example.networkmanager
+package com.example.networkmanager
 
 import android.app.Activity
 import android.content.Context
@@ -441,4 +439,4 @@ fun NetManagerApp() {
                                                                 context,
                                                                 msg,
                                                                 Toast.LENGTH_SHORT
-                                        
+                                                            )
