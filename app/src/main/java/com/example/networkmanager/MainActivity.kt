@@ -206,7 +206,7 @@ fun NetworkManagerApp(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Cihazları Tara Butonu (Zümrüt Yeşili + Altın Çerçeve)
+            // Cihazları Tara Butonu
             Button(
                 onClick = {
                     statusText = "Ağ taranıyor..."
@@ -267,7 +267,11 @@ fun NetworkManagerApp(
                     ),
                     elevation = ButtonDefaults.elevation(0.dp)
                 ) {
-                    Text("Tümü (${devices.size})", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Tümü (${devices.size})",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
 
                 Button(
@@ -284,7 +288,11 @@ fun NetworkManagerApp(
                     ),
                     elevation = ButtonDefaults.elevation(0.dp)
                 ) {
-                    Text("Engellenenler (${blockedIps.size})", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Engellenenler (${blockedIps.size})",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
 
@@ -336,7 +344,6 @@ fun NetworkManagerApp(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    // Durum Noktası
                                     Box(
                                         modifier = Modifier
                                             .size(10.dp)
@@ -457,7 +464,4 @@ fun NetworkManagerApp(
         }
     }
 
-    // Ayarlar Penceresi
-    if (showSettingsDialog) {
-        AlertDialog(
-            onDismissRequest = { showSettingsDialog 
+    // Ayar
