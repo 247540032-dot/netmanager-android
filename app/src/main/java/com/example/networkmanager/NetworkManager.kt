@@ -31,12 +31,13 @@ class NetworkManager {
         hideIpv6: Boolean = true
     ): List<Pair<String, String>> {
         val devices = mutableListOf<Pair<String, String>>()
-        val (success, output) = runRootCommand("ip neigh show dev $interfaceName")
+        // Önce tüm arayüzleri (Wi-Fi + Hotspot) tara
+        val (success, output) = runRootCommand("ip neigh show")
         if (!success || output.isBlank()) return devices
 
         for (line in output.lines()) {
             val parts = line.trim().split("\\s+".toRegex())
-            if (parts.size < 5) continue
+            if (parts.size < 4) continue
 
             val ip = parts[0]
             if (hideIpv6 && ip.contains(":")) continue
@@ -64,15 +65,18 @@ class NetworkManager {
     }
 
     fun findGatewayIpAddress(interfaceName: String = "wlan0"): String? {
-        val (success, output) = runRootCommand("ip route show dev $interfaceName")
-        if (!success || output.isBlank()) return null
-
-        for (line in output.lines()) {
-            val trimmed = line.trim()
-            if (trimmed.startsWith("default via ")) {
-                val parts = trimmed.split("\\s+".toRegex())
-                if (parts.size >= 3) {
-                    return parts[2]
+        // Önce belirtilen arayüzde dene, bulamazsa tüm route tablosunda ara
+        val queries = listOf("ip route show dev $interfaceName", "ip route show")
+        for (q in queries) {
+            val (success, output) = runRootCommand(q)
+            if (!success || output.isBlank()) continue
+            for (line in output.lines()) {
+                val trimmed = line.trim()
+                if (trimmed.startsWith("default via ")) {
+                    val parts = trimmed.split("\\s+".toRegex())
+                    if (parts.size >= 3) {
+                        return parts[2]
+                    }
                 }
             }
         }
