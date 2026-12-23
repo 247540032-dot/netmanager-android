@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background>
+        <vector android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#123524" android:pathData="M0,0h108v108h-108z"/>
+        </vector>
+    </background>
+    <foreground>
+        <vector android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#D4AF37" android:pathData="M54,26L77,34V53C77,68 67,78 54,83C41,78 31,68 31,53V34Z"/>
+            <path android:fillColor="#0E2A1C" android:pathData="M54,31L72.5,37.5V53C72.5,65 65,73.5 54,78C43,73.5 35.5,65 35.5,53V37.5Z"/>
+            <path android:strokeColor="#E6C558" android:strokeWidth="2.6" android:pathData="M54,53V40M54,53L43,63M54,53L65,63"/>
+            <path android:fillColor="#E6C558" android:pathData="M49.8,40a4.2,4.2 0,1 0,8.4 0a4.2,4.2 0,1 0,-8.4 0ZM38.8,63a4.2,4.2 0,1 0,8.4 0a4.2,4.2 0,1 0,-8.4 0ZM60.8,63a4.2,4.2 0,1 0,8.4 0a4.2,4.2 0,1 0,-8.4 0ZM47,53a7,7 0,1 0,14 0a7,7 0,1 0,-14 0Z"/>
+            <path android:fillColor="#2ECC71" android:pathData="M49.6,53a4.4,4.4 0,1 0,8.8 0a4.4,4.4 0,1 0,-8.8 0Z"/>
+        </vector>
+    </foreground>
+</adaptive-icon>
