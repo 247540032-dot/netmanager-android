@@ -16,9 +16,18 @@ data class NetworkDevice(
     val isGateway: Boolean = false
 )
 
+data class TrafficEntry(
+    val time: String,
+    val type: String, // "DNS" veya "SNI"
+    val domain: String,
+    val targetIp: String
+)
+
 class NetworkManager {
 
     private val activeSpoofProcesses = mutableMapOf<String, MutableList<Process>>()
+    private val activeMonitorProcesses = mutableMapOf<String, Process>()
+    private val _trafficEntries = mutableListOf<TrafficEntry>()
     private val _logs = mutableListOf<String>()
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
@@ -332,11 +341,13 @@ class NetworkManager {
                     // Sadece tam IP eşleşmesini durdur (örn. 1.1 ile 1.10 karışmasın)
                     runRootCommand("pkill -TERM -f \"libarpspoof\\.so.*(^|[[:space:]])$escapedIp([[:space:]]|$)\"")
                 }
+                stopTrafficMonitor(targetIp)
                 addLog("ARP durduruldu: $targetIp (re-ARP tetiklendi)")
                 if (activeSpoofProcesses.isEmpty()) {
                     disableIpForwarding()
                 }
             } else {
+                stopTrafficMonitor(null)
                 activeSpoofProcesses.values.flatten().forEach { it.destroy() }
                 activeSpoofProcesses.clear()
                 runRootCommand("pkill -TERM -f libarpspoof\\.so")
@@ -380,5 +391,111 @@ class NetworkManager {
         val (ok, _) = runRootCommand(cmd)
         addLog("Engel kaldırıldı: $ip")
         return ok
+    }
+
+    fun getTrafficEntries(targetIp: String? = null): List<TrafficEntry> {
+        return synchronized(_trafficEntries) {
+            if (targetIp == null) _trafficEntries.toList()
+            else _trafficEntries.filter { it.targetIp == targetIp }
+        }
+    }
+
+    fun clearTrafficEntries(targetIp: String? = null) {
+        synchronized(_trafficEntries) {
+            if (targetIp == null) _trafficEntries.clear()
+            else _trafficEntries.removeAll { it.targetIp == targetIp }
+        }
+    }
+
+    fun startTrafficMonitor(
+        context: Context,
+        targetIp: String,
+        interfaceName: String = "wlan0"
+    ): Pair<Boolean, String> {
+        if (!isValidInterface(interfaceName)) {
+            return Pair(false, "Geçersiz ağ arayüzü: $interfaceName")
+        }
+        if (!isValidIp(targetIp)) {
+            return Pair(false, "Geçersiz hedef IP: $targetIp")
+        }
+
+        val monitorLibPath = "${context.applicationInfo.nativeLibraryDir}/libtrafficmon.so"
+        if (!File(monitorLibPath).exists()) {
+            val msg = "Monitör motoru bulunamadı: $monitorLibPath"
+            addLog("ERR: $msg")
+            return Pair(false, msg)
+        }
+
+        stopTrafficMonitor(targetIp)
+
+        return try {
+            val cmd = "$monitorLibPath $interfaceName $targetIp"
+            val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+
+            Thread.sleep(250)
+            if (!proc.isAlive) {
+                val err = readStreamSafe(proc.errorStream)
+                    .ifBlank { "Monitör başlatılamadı (Root/SELinux kontrol edin)." }
+                addLog("Monitör hatası ($targetIp): $err")
+                return Pair(false, err)
+            }
+
+            activeMonitorProcesses[targetIp] = proc
+            Thread {
+                try {
+                    BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                        var line: String?
+                        while (reader.readLine().also { line = it } != null) {
+                            val raw = line?.trim() ?: continue
+                            val sep = raw.indexOf('|')
+                            if (sep <= 0 || sep >= raw.length - 1) continue
+                            val type = raw.substring(0, sep)
+                            val domain = raw.substring(sep + 1)
+                            val entry = TrafficEntry(
+                                time = timeFormat.format(Date()),
+                                type = type,
+                                domain = domain,
+                                targetIp = targetIp
+                            )
+                            synchronized(_trafficEntries) {
+                                _trafficEntries.add(0, entry)
+                                if (_trafficEntries.size > 300) {
+                                    _trafficEntries.removeAt(_trafficEntries.lastIndex)
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+
+            addLog("Canlı monitör başlatıldı: $targetIp")
+            Pair(true, "Monitör aktif: $targetIp")
+        } catch (e: Exception) {
+            val msg = "Monitör başlatılamadı: ${e.message}"
+            addLog("EXC: $msg")
+            Pair(false, msg)
+        }
+    }
+
+    fun stopTrafficMonitor(targetIp: String? = null) {
+        try {
+            if (targetIp != null) {
+                activeMonitorProcesses.remove(targetIp)?.destroy()
+                if (isValidIp(targetIp)) {
+                    val escapedIp = targetIp.replace(".", "\\.")
+                    runRootCommand("pkill -TERM -f \"libtrafficmon\\.so.*(^|[[:space:]])$escapedIp([[:space:]]|$)\"")
+                }
+            } else {
+                activeMonitorProcesses.values.forEach { it.destroy() }
+                activeMonitorProcesses.clear()
+                runRootCommand("pkill -TERM -f libtrafficmon\\.so")
+            }
+        } catch (e: Exception) {
+            addLog("stopTrafficMonitor hatası: ${e.message}")
+        }
     }
 }
