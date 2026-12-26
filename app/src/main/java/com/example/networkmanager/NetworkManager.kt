@@ -20,7 +20,9 @@ data class TrafficEntry(
     val time: String,
     val type: String, // "DNS" veya "SNI"
     val domain: String,
-    val targetIp: String
+    val targetIp: String,
+    val count: Int = 1,
+    val timestampMs: Long = System.currentTimeMillis()
 )
 
 class NetworkManager {
@@ -150,7 +152,6 @@ class NetworkManager {
                 return parts[lladdrIdx + 1].lowercase(Locale.ROOT)
             }
         }
-        // Fallback: ping atıp tekrar dene
         runRootCommand("ping -c 1 -W 1 $ip > /dev/null 2>&1")
         val (ok2, output2) = runRootCommand("ip neigh show $ip")
         if (ok2 && output2.isNotBlank()) {
@@ -168,7 +169,6 @@ class NetworkManager {
         val parts = refIp.split(".")
         if (parts.size != 4) return
         val prefix = "${parts[0]}.${parts[1]}.${parts[2]}"
-        // Tüm alt ağa paralel ping gönderip ARP önbelleğini doldur (~1.5 sn)
         val sweepCmd = "for i in $(seq 1 254); do ping -c 1 -W 1 $prefix.\$i >/dev/null 2>&1 & done; wait"
         addLog("Aktif ping taraması başlatıldı: $prefix.1-254")
         runRootCommand(sweepCmd)
@@ -181,7 +181,6 @@ class NetworkManager {
         val localIp = getLocalIpAddress(interfaceName)
         val gatewayIp = findGatewayIpAddress(interfaceName)
 
-        // Ağdaki tüm aktif cihazların ARP tablosuna düşmesi için hızlı paralel tarama
         performPingSweep(localIp, gatewayIp)
 
         val cmd = if (isValidInterface(interfaceName)) {
@@ -285,7 +284,6 @@ class NetworkManager {
             return Pair(false, msg)
         }
 
-        // Önce varsa eski süreci temizle
         stopArpSpoof(targetIp)
 
         return try {
@@ -296,7 +294,6 @@ class NetworkManager {
             val proc1 = Runtime.getRuntime().exec(arrayOf("su", "-c", cmdToTarget))
             val proc2 = Runtime.getRuntime().exec(arrayOf("su", "-c", cmdToGateway))
 
-            // İlk 400ms içinde çökme/hata var mı kontrol et
             Thread.sleep(400)
             if (!proc1.isAlive || !proc2.isAlive) {
                 val err1 = readStreamSafe(proc1.errorStream)
@@ -338,7 +335,6 @@ class NetworkManager {
                 activeSpoofProcesses.remove(targetIp)?.forEach { it.destroy() }
                 if (isValidIp(targetIp)) {
                     val escapedIp = targetIp.replace(".", "\\.")
-                    // Sadece tam IP eşleşmesini durdur (örn. 1.1 ile 1.10 karışmasın)
                     runRootCommand("pkill -TERM -f \"libarpspoof\\.so.*(^|[[:space:]])$escapedIp([[:space:]]|$)\"")
                 }
                 stopTrafficMonitor(targetIp)
@@ -368,7 +364,6 @@ class NetworkManager {
     ): Pair<Boolean, String> {
         if (!isValidIp(ip)) return Pair(false, "Geçersiz IP: $ip")
 
-        // Normal Wi-Fi ağında trafiğin telefondan geçmesi için ARP/MITM aktif olmalı
         if (!isMitmActive(ip)) {
             val (ok, msg) = startArpSpoof(context, ip, interfaceName)
             if (!ok) {
@@ -451,14 +446,35 @@ class NetworkManager {
                             if (sep <= 0 || sep >= raw.length - 1) continue
                             val type = raw.substring(0, sep)
                             val domain = raw.substring(sep + 1)
-                            val entry = TrafficEntry(
-                                time = timeFormat.format(Date()),
-                                type = type,
-                                domain = domain,
-                                targetIp = targetIp
-                            )
+                            val now = System.currentTimeMillis()
+                            val nowStr = timeFormat.format(Date(now))
                             synchronized(_trafficEntries) {
-                                _trafficEntries.add(0, entry)
+                                val existingIdx = _trafficEntries.indexOfFirst {
+                                    it.targetIp == targetIp && it.domain == domain && it.type == type
+                                }
+                                if (existingIdx != -1) {
+                                    val old = _trafficEntries.removeAt(existingIdx)
+                                    _trafficEntries.add(
+                                        0,
+                                        old.copy(
+                                            time = nowStr,
+                                            count = old.count + 1,
+                                            timestampMs = now
+                                        )
+                                    )
+                                } else {
+                                    _trafficEntries.add(
+                                        0,
+                                        TrafficEntry(
+                                            time = nowStr,
+                                            type = type,
+                                            domain = domain,
+                                            targetIp = targetIp,
+                                            count = 1,
+                                            timestampMs = now
+                                        )
+                                    )
+                                }
                                 if (_trafficEntries.size > 300) {
                                     _trafficEntries.removeAt(_trafficEntries.lastIndex)
                                 }
