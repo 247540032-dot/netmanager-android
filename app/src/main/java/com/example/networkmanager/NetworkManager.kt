@@ -154,6 +154,17 @@ class NetworkManager {
         return null
     }
 
+    private fun performPingSweep(localIp: String?, gatewayIp: String?) {
+        val refIp = localIp ?: gatewayIp ?: return
+        val parts = refIp.split(".")
+        if (parts.size != 4) return
+        val prefix = "${parts[0]}.${parts[1]}.${parts[2]}"
+        // Tüm alt ağa paralel ping gönderip ARP önbelleğini doldur (~1.5 sn)
+        val sweepCmd = "for i in $(seq 1 254); do ping -c 1 -W 1 $prefix.\$i >/dev/null 2>&1 & done; wait"
+        addLog("Aktif ping taraması başlatıldı: $prefix.1-254")
+        runRootCommand(sweepCmd)
+    }
+
     fun getConnectedDevices(
         interfaceName: String = "wlan0",
         hideIpv6: Boolean = true
@@ -161,7 +172,9 @@ class NetworkManager {
         val localIp = getLocalIpAddress(interfaceName)
         val gatewayIp = findGatewayIpAddress(interfaceName)
 
-        // Hafif ARP/neigh tazeleme (sadece interface geçerliyse)
+        // Ağdaki tüm aktif cihazların ARP tablosuna düşmesi için hızlı paralel tarama
+        performPingSweep(localIp, gatewayIp)
+
         val cmd = if (isValidInterface(interfaceName)) {
             "ip neigh show dev $interfaceName"
         } else {
