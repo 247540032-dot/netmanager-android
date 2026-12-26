@@ -1,4 +1,4 @@
-content = """<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
@@ -7,12 +7,11 @@ content = """<?xml version="1.0" encoding="utf-8"?>
 
     <application
         android:allowBackup="true"
-        android:extractNativeLibs="true"
         android:icon="@drawable/ic_launcher"
         android:label="NetManager"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        
+
         <activity
             android:name=".MainActivity"
             android:exported="true">
@@ -23,7 +22,3 @@ content = """<?xml version="1.0" encoding="utf-8"?>
         </activity>
     </application>
 </manifest>
-"""
-
-with open("AndroidManifest.xml", "w", encoding="utf-8") as f:
-    f.write(content)
