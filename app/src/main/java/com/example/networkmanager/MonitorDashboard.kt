@@ -75,12 +75,12 @@ fun MonitorDashboardScreen(
     val dnsPercent = (dnsRequests * 100f / safeTotal)
     val sniPercent = (sniRequests * 100f / safeTotal)
 
-    // Son 20 saniyelik dalgalı aktivite verisi
+    // Son 20 saniyelik dalgalı aktivite verisi (.filter().size kullanarak çakışma önlendi)
     val nowMs = System.currentTimeMillis()
     val wavePoints = List(20) { idx ->
         val start = nowMs - (20 - idx) * 1000L
         val end = start + 1000L
-        trafficEntries.count { it.timestampMs in start..end }.toFloat()
+        trafficEntries.filter { it.timestampMs in start..end }.size.toFloat()
     }
     val maxWave = (wavePoints.maxOrNull() ?: 1f).coerceAtLeast(1f)
 
