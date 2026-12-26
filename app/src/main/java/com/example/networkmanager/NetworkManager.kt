@@ -105,22 +105,28 @@ class NetworkManager {
         val queries = mutableListOf<String>()
         if (isValidInterface(interfaceName)) {
             queries.add("ip route show dev $interfaceName")
+            queries.add("ip route show table all dev $interfaceName")
         }
         queries.add("ip route show")
+        queries.add("ip route show table all")
+        queries.add("ip route get 8.8.8.8")
 
         for (q in queries) {
             val (success, output) = runRootCommand(q)
             if (!success || output.isBlank()) continue
             for (line in output.lines()) {
                 val trimmed = line.trim()
-                if (trimmed.startsWith("default via ")) {
-                    val parts = trimmed.split("\\s+".toRegex())
-                    if (parts.size >= 3 && isValidIp(parts[2])) {
-                        return parts[2]
+                val match = Regex("\\bvia\\s+(\\d+\\.\\d+\\.\\d+\\.\\d+)\\b").find(trimmed)
+                if (match != null) {
+                    val ip = match.groupValues[1]
+                    if (isValidIp(ip)) {
+                        addLog("Gateway bulundu ($q): $ip")
+                        return ip
                     }
                 }
             }
         }
+        addLog("Gateway bulunamadı (tüm rotalar kontrol edildi).")
         return null
     }
 
