@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -77,6 +78,8 @@ fun NetManagerApp() {
     var logEntries by remember { mutableStateOf<List<String>>(emptyList()) }
     var editingMac by remember { mutableStateOf<String?>(null) }
     var editingNameInput by remember { mutableStateOf("") }
+    var monitorTargetIp by remember { mutableStateOf<String?>(null) }
+    var trafficEntries by remember { mutableStateOf<List<TrafficEntry>>(emptyList()) }
 
     // Renk Paleti (Zümrüt Yeşili + Mat Altın Saray Stili)
     val bgColor = if (isDarkTheme) Color(0xFF0E1411) else Color(0xFFF4F7F5)
@@ -108,6 +111,16 @@ fun NetManagerApp() {
     LaunchedEffect(interfaceName) {
         gatewayIp = withContext(Dispatchers.IO) {
             networkManager.findGatewayIpAddress(interfaceName)
+        }
+    }
+
+    LaunchedEffect(monitorTargetIp) {
+        while (monitorTargetIp != null) {
+            val target = monitorTargetIp
+            trafficEntries = withContext(Dispatchers.IO) {
+                networkManager.getTrafficEntries(target)
+            }
+            delay(800)
         }
     }
 
@@ -491,12 +504,27 @@ fun NetManagerApp() {
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                         } else if (isMitmActive) {
-                                            Text(
-                                                text = "● Çift Yönlü ARP/MITM Aktif",
-                                                fontSize = 11.sp,
-                                                color = emerald,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = "● ARP/MITM Aktif",
+                                                    fontSize = 11.sp,
+                                                    color = emerald,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                Text(
+                                                    text = "[Canlı Monitör]",
+                                                    fontSize = 11.sp,
+                                                    color = goldIcon,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.clickable {
+                                                        monitorTargetIp = ip
+                                                        trafficEntries = networkManager.getTrafficEntries(ip)
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
 
@@ -510,6 +538,9 @@ fun NetManagerApp() {
                                                             networkManager.stopArpSpoof(ip)
                                                             withContext(Dispatchers.Main) {
                                                                 activeMitmIps = activeMitmIps - ip
+                                                                if (monitorTargetIp == ip) {
+                                                                    monitorTargetIp = null
+                                                                }
                                                                 refreshLogs()
                                                                 Toast.makeText(
                                                                     context,
@@ -526,6 +557,12 @@ fun NetManagerApp() {
                                                             withContext(Dispatchers.Main) {
                                                                 if (ok) {
                                                                     activeMitmIps = activeMitmIps + ip
+                                                                    networkManager.startTrafficMonitor(
+                                                                        context = context,
+                                                                        targetIp = ip,
+                                                                        interfaceName = interfaceName
+                                                                    )
+                                                                    monitorTargetIp = ip
                                                                 }
                                                                 refreshLogs()
                                                                 Toast.makeText(
@@ -562,6 +599,9 @@ fun NetManagerApp() {
                                                                 if (ok) {
                                                                     blockedIps = blockedIps - ip
                                                                     activeMitmIps = activeMitmIps - ip
+                                                                    if (monitorTargetIp == ip) {
+                                                                        monitorTargetIp = null
+                                                                    }
                                                                 }
                                                                 refreshLogs()
                                                                 Toast.makeText(
@@ -625,6 +665,7 @@ fun NetManagerApp() {
                         withContext(Dispatchers.Main) {
                             blockedIps = emptySet()
                             activeMitmIps = emptySet()
+                            monitorTargetIp = null
                             refreshLogs()
                             Toast.makeText(
                                 context,
@@ -654,6 +695,95 @@ fun NetManagerApp() {
                 )
             }
         }
+    }
+
+    // Canlı Trafik / DNS / SNI Monitör Penceresi
+    if (monitorTargetIp != null) {
+        val target = monitorTargetIp!!
+        AlertDialog(
+            onDismissRequest = { monitorTargetIp = null },
+            backgroundColor = cardBg,
+            title = {
+                Column {
+                    Text(
+                        text = "Canlı Monitör: $target",
+                        color = emerald,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
+                    )
+                    Text(
+                        text = "Yakalanan istek: ${trafficEntries.size} • DNS / HTTPS (SNI)",
+                        color = subTextColor,
+                        fontSize = 11.sp
+                    )
+                }
+            },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 160.dp, max = 360.dp)
+                ) {
+                    if (trafficEntries.isEmpty()) {
+                        Text(
+                            text = "Trafik bekleniyor... Hedef cihazda bir siteye girildiğinde alan adları burada listelenecek.",
+                            color = subTextColor,
+                            fontSize = 12.sp
+                        )
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(trafficEntries) { item ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            if (isDarkTheme) Color(0xFF0E1411) else Color(0xFFEAF0EC),
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = item.type,
+                                        color = if (item.type == "DNS") goldIcon else emerald,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = item.domain,
+                                        color = textColor,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = item.time,
+                                        color = subTextColor,
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { monitorTargetIp = null }) {
+                    Text("Kapat", color = emerald, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    networkManager.clearTrafficEntries(target)
+                    trafficEntries = emptyList()
+                }) {
+                    Text("Temizle", color = subTextColor)
+                }
+            }
+        )
     }
 
     // Canlı Log Penceresi
