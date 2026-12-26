@@ -80,6 +80,7 @@ fun NetManagerApp() {
     var editingNameInput by remember { mutableStateOf("") }
     var monitorTargetIp by remember { mutableStateOf<String?>(null) }
     var trafficEntries by remember { mutableStateOf<List<TrafficEntry>>(emptyList()) }
+    var hideNoiseDomains by remember { mutableStateOf(true) }
 
     // Renk Paleti (Zümrüt Yeşili + Mat Altın Saray Stili)
     val bgColor = if (isDarkTheme) Color(0xFF0E1411) else Color(0xFFF4F7F5)
@@ -697,92 +698,20 @@ fun NetManagerApp() {
         }
     }
 
-    // Canlı Trafik / DNS / SNI Monitör Penceresi
+    // Tam Ekran Zümrüt & Altın Trafik Analiz Paneli
     if (monitorTargetIp != null) {
         val target = monitorTargetIp!!
-        AlertDialog(
-            onDismissRequest = { monitorTargetIp = null },
-            backgroundColor = cardBg,
-            title = {
-                Column {
-                    Text(
-                        text = "Canlı Monitör: $target",
-                        color = emerald,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp
-                    )
-                    Text(
-                        text = "Yakalanan istek: ${trafficEntries.size} • DNS / HTTPS (SNI)",
-                        color = subTextColor,
-                        fontSize = 11.sp
-                    )
-                }
+        MonitorDashboardScreen(
+            targetIp = target,
+            trafficEntries = trafficEntries,
+            isDarkTheme = isDarkTheme,
+            hideNoiseDomains = hideNoiseDomains,
+            onToggleNoise = { hideNoiseDomains = it },
+            onClear = {
+                networkManager.clearTrafficEntries(target)
+                trafficEntries = emptyList()
             },
-            text = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 160.dp, max = 360.dp)
-                ) {
-                    if (trafficEntries.isEmpty()) {
-                        Text(
-                            text = "Trafik bekleniyor... Hedef cihazda bir siteye girildiğinde alan adları burada listelenecek.",
-                            color = subTextColor,
-                            fontSize = 12.sp
-                        )
-                    } else {
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(trafficEntries) { item ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(
-                                            if (isDarkTheme) Color(0xFF0E1411) else Color(0xFFEAF0EC),
-                                            RoundedCornerShape(8.dp)
-                                        )
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = item.type,
-                                        color = if (item.type == "DNS") goldIcon else emerald,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = FontFamily.Monospace
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = item.domain,
-                                        color = textColor,
-                                        fontSize = 11.sp,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = item.time,
-                                        color = subTextColor,
-                                        fontSize = 10.sp,
-                                        fontFamily = FontFamily.Monospace
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { monitorTargetIp = null }) {
-                    Text("Kapat", color = emerald, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    networkManager.clearTrafficEntries(target)
-                    trafficEntries = emptyList()
-                }) {
-                    Text("Temizle", color = subTextColor)
-                }
-            }
+            onBack = { monitorTargetIp = null }
         )
     }
 
