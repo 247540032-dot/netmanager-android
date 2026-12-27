@@ -472,4 +472,415 @@ fun NetManagerApp() {
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(14.dp),
-                                    verticalAlignment = Alignment.
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                when {
+                                                    isBlocked -> dangerRed
+                                                    isProtected -> goldIcon
+                                                    else -> emerald
+                                                }
+                                            )
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        val displayTitle = when {
+                                            !customName.isNullOrBlank() -> customName
+                                            !device.hostName.isNullOrBlank() -> device.hostName
+                                            !device.vendor.isNullOrBlank() -> "${device.vendor} Cihazı"
+                                            else -> "Bilinmeyen Cihaz"
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = displayTitle,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = textColor
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Icon(
+                                                imageVector = Icons.Default.Edit,
+                                                contentDescription = "İsim Düzenle",
+                                                tint = goldIcon,
+                                                modifier = Modifier
+                                                    .size(16.dp)
+                                                    .clickable {
+                                                        editingMac = mac
+                                                        editingNameInput = customName ?: ""
+                                                    }
+                                            )
+                                        }
+                                        Text(text = "IP: $ip", fontSize = 12.sp, color = subTextColor)
+                                        Text(
+                                            text = "MAC: $mac" + if (device.state.isNotBlank()) " • ${device.state}" else "",
+                                            fontSize = 11.sp,
+                                            color = subTextColor
+                                        )
+                                        if (device.isGateway) {
+                                            Text(
+                                                text = "◆ Modem (Gateway) • Korumalı (Chrome'da açmak için dokun)",
+                                                fontSize = 11.sp,
+                                                color = goldIcon,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        } else if (device.isSelf) {
+                                            Text(
+                                                text = "◆ Bu Cihaz • Korumalı",
+                                                fontSize = 11.sp,
+                                                color = goldIcon,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        } else if (isMitmActive) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = "● ARP/MITM Aktif",
+                                                    fontSize = 11.sp,
+                                                    color = emerald,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                Text(
+                                                    text = "[Canlı Monitör]",
+                                                    fontSize = 11.sp,
+                                                    color = goldIcon,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.clickable {
+                                                        monitorTargetIp = ip
+                                                        trafficEntries = networkManager.getTrafficEntries(ip)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (!isProtected) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Button(
+                                                onClick = {
+                                                    scope.launch(Dispatchers.IO) {
+                                                        if (isMitmActive) {
+                                                            networkManager.stopArpSpoof(ip)
+                                                            withContext(Dispatchers.Main) {
+                                                                activeMitmIps = activeMitmIps - ip
+                                                                if (monitorTargetIp == ip) monitorTargetIp = null
+                                                                refreshLogs()
+                                                                Toast.makeText(context, "ARP durduruldu: $ip", Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        } else {
+                                                            val (ok, msg) = networkManager.startArpSpoof(context, ip, interfaceName)
+                                                            withContext(Dispatchers.Main) {
+                                                                if (ok) {
+                                                                    activeMitmIps = activeMitmIps + ip
+                                                                    networkManager.startTrafficMonitor(context, ip, interfaceName)
+                                                                    monitorTargetIp = ip
+                                                                }
+                                                                refreshLogs()
+                                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    backgroundColor = if (isMitmActive) goldIcon else emeraldDark,
+                                                    contentColor = if (isMitmActive) Color.Black else Color.White
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                elevation = ButtonDefaults.elevation(0.dp)
+                                            ) {
+                                                Text(if (isMitmActive) "Durdur" else "MITM", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            }
+
+                                            Button(
+                                                onClick = {
+                                                    scope.launch(Dispatchers.IO) {
+                                                        if (isBlocked) {
+                                                            val ok = networkManager.unblockDevice(ip)
+                                                            networkManager.stopArpSpoof(ip)
+                                                            withContext(Dispatchers.Main) {
+                                                                if (ok) {
+                                                                    blockedIps = blockedIps - ip
+                                                                    activeMitmIps = activeMitmIps - ip
+                                                                    if (monitorTargetIp == ip) monitorTargetIp = null
+                                                                }
+                                                                refreshLogs()
+                                                                Toast.makeText(context, if (ok) "Cihaz açıldı: $ip" else "Açılamadı", Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        } else {
+                                                            val (ok, msg) = networkManager.blockDevice(context, ip, interfaceName)
+                                                            withContext(Dispatchers.Main) {
+                                                                if (ok) {
+                                                                    blockedIps = blockedIps + ip
+                                                                    activeMitmIps = activeMitmIps + ip
+                                                                }
+                                                                refreshLogs()
+                                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    backgroundColor = if (isBlocked) emerald else dangerRed,
+                                                    contentColor = Color.White
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                elevation = ButtonDefaults.elevation(0.dp)
+                                            ) {
+                                                Text(if (isBlocked) "Aç" else "Kes", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            }
+
+                                            Button(
+                                                onClick = {
+                                                    surfaceTargetDevice = device
+                                                    surfaceScanResult = null
+                                                    isSurfaceScanning = true
+                                                    scope.launch(Dispatchers.IO) {
+                                                        val res = networkManager.scanDeviceSurface(ip)
+                                                        withContext(Dispatchers.Main) {
+                                                            surfaceScanResult = res
+                                                            isSurfaceScanning = false
+                                                            refreshLogs()
+                                                        }
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.buttonColors(backgroundColor = cardBg, contentColor = goldIcon),
+                                                border = BorderStroke(1.dp, goldBorder),
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                                elevation = ButtonDefaults.elevation(0.dp)
+                                            ) {
+                                                Text("Yüzey", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Button(
+                onClick = {
+                    scope.launch(Dispatchers.IO) {
+                        blockedIps.forEach { networkManager.unblockDevice(it) }
+                        networkManager.stopArpSpoof(null)
+                        withContext(Dispatchers.Main) {
+                            blockedIps = emptySet()
+                            activeMitmIps = emptySet()
+                            monitorTargetIp = null
+                            refreshLogs()
+                            Toast.makeText(context, "Tüm engeller sıfırlandı.", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                enabled = blockedIps.isNotEmpty() || activeMitmIps.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    backgroundColor = cardBg,
+                    contentColor = textColor,
+                    disabledBackgroundColor = if (isDarkTheme) Color(0xFF1A221E) else Color(0xFFE5EAE7),
+                    disabledContentColor = subTextColor
+                ),
+                elevation = ButtonDefaults.elevation(0.dp)
+            ) {
+                Text("Tüm Engelleri Sıfırla", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+
+    if (monitorTargetIp != null) {
+        val target = monitorTargetIp!!
+        MonitorDashboardScreen(
+            targetIp = target,
+            trafficEntries = trafficEntries,
+            isDarkTheme = isDarkTheme,
+            isMonitorAlive = monitorAlive,
+            onRefresh = {
+                scope.launch(Dispatchers.IO) {
+                    val fresh = networkManager.getTrafficEntries(target)
+                    val alive = networkManager.isMonitorActive(target)
+                    withContext(Dispatchers.Main) {
+                        trafficEntries = fresh
+                        monitorAlive = alive
+                        Toast.makeText(context, "Akış yenilendi", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onShareReport = {
+                scope.launch(Dispatchers.IO) {
+                    val report = networkManager.exportSessionReport(target)
+                    withContext(Dispatchers.Main) {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "NetManager Raporu - $target")
+                            putExtra(Intent.EXTRA_TEXT, report)
+                        }
+                        context.startActivity(Intent.createChooser(intent, "Oturum Raporunu Paylaş"))
+                    }
+                }
+            },
+            onClear = {
+                networkManager.clearTrafficEntries(target)
+                trafficEntries = emptyList()
+            },
+            onBack = { monitorTargetIp = null }
+        )
+    }
+
+    if (showLogsDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogsDialog = false },
+            backgroundColor = cardBg,
+            title = { Text("İşlem Kayıtları (Log)", color = emerald, fontWeight = FontWeight.Bold) },
+            text = {
+                Box(modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 320.dp)) {
+                    if (logEntries.isEmpty()) {
+                        Text("Henüz kayıt yok.", color = subTextColor, fontSize = 13.sp)
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(logEntries) { entry ->
+                                Text(entry, color = textColor, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showLogsDialog = false }) { Text("Kapat", color = emerald, fontWeight = FontWeight.Bold) } },
+            dismissButton = { TextButton(onClick = { networkManager.clearLogs(); refreshLogs() }) { Text("Temizle", color = subTextColor) } }
+        )
+    }
+
+    if (showSettingsDialog) {
+        AlertDialog(
+            onDismissRequest = { showSettingsDialog = false },
+            backgroundColor = cardBg,
+            title = { Text("Ayarlar", color = goldIcon, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                        Text("Gece Modu", color = textColor)
+                        Switch(isDarkTheme, { isDarkTheme = it; prefs.edit().putBoolean("dark_theme", it).apply() }, colors = SwitchDefaults.colors(checkedThumbColor = emerald))
+                    }
+                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                        Text("IPv6 Adreslerini Gizle", color = textColor)
+                        Switch(hideIpv6, { hideIpv6 = it; prefs.edit().putBoolean("hide_ipv6", it).apply() }, colors = SwitchDefaults.colors(checkedThumbColor = emerald))
+                    }
+                    OutlinedTextField(
+                        value = interfaceName,
+                        onValueChange = { interfaceName = it.trim(); prefs.edit().putString("iface", interfaceName).apply() },
+                        label = { Text("Ağ Arayüzü (Örn: wlan0)", color = subTextColor) },
+                        singleLine = true,
+                        colors = TextFieldDefaults.outlinedTextFieldColors(textColor = textColor, focusedBorderColor = emerald, unfocusedBorderColor = goldBorder)
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSettingsDialog = false }) { Text("Kapat", color = emerald, fontWeight = FontWeight.Bold) } }
+        )
+    }
+
+    if (editingMac != null) {
+        val targetMac = editingMac!!
+        AlertDialog(
+            onDismissRequest = { editingMac = null },
+            backgroundColor = cardBg,
+            title = { Text("Cihaza İsim Ver", color = goldIcon, fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = editingNameInput,
+                    onValueChange = { editingNameInput = it },
+                    label = { Text("Cihaz Adı (Örn: TV, Laptop)", color = subTextColor) },
+                    singleLine = true,
+                    colors = TextFieldDefaults.outlinedTextFieldColors(textColor = textColor, focusedBorderColor = emerald, unfocusedBorderColor = goldBorder)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val trimmed = editingNameInput.trim()
+                    if (trimmed.isEmpty()) {
+                        prefs.edit().remove("name_$targetMac").apply()
+                        deviceNames = deviceNames - targetMac
+                    } else {
+                        prefs.edit().putString("name_$targetMac", trimmed).apply()
+                        deviceNames = deviceNames + (targetMac to trimmed)
+                    }
+                    editingMac = null
+                }) { Text("Kaydet", color = emerald, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { editingMac = null }) { Text("İptal", color = subTextColor) } }
+        )
+    }
+
+    if (surfaceTargetDevice != null) {
+        val targetDev = surfaceTargetDevice!!
+        val res = surfaceScanResult
+        AlertDialog(
+            onDismissRequest = { if (!isSurfaceScanning) { surfaceTargetDevice = null; surfaceScanResult = null } },
+            backgroundColor = cardBg,
+            title = {
+                Column {
+                    Text("Yüzey & Keşif • ${targetDev.ip}", color = emerald, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    if (res != null) {
+                        Text("${res.deviceClass} • Risk: ${res.riskLevel} (${res.scannedAt})", color = goldIcon, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            text = {
+                Box(modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 320.dp)) {
+                    if (isSurfaceScanning) {
+                        Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(color = emerald)
+                            Spacer(Modifier.height(10.dp))
+                            Text("Port, banner ve RTSP taranıyor...", color = subTextColor, fontSize = 13.sp)
+                        }
+                    } else if (res == null || res.findings.isEmpty()) {
+                        Text("Açık servis veya kamera portu bulunamadı.", color = subTextColor, fontSize = 13.sp)
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(res.findings, key = { it.port }) { finding ->
+                                Card(
+                                    backgroundColor = bgColor,
+                                    border = BorderStroke(1.dp, if (finding.isCameraStream) emerald else goldBorder),
+                                    shape = RoundedCornerShape(10.dp),
+                                    elevation = 0.dp,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(Modifier.padding(10.dp)) {
+                                        Text("Port ${finding.port} • ${finding.service}", color = if (finding.isCameraStream) emerald else textColor, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        if (finding.banner.isNotBlank()) Text(finding.banner, color = subTextColor, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                        if (finding.isCameraStream) Text("RTSP: rtsp://${targetDev.ip}:${finding.port}/", color = goldIcon, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { surfaceTargetDevice = null; surfaceScanResult = null }) { Text("Kapat", color = emerald, fontWeight = FontWeight.Bold) } },
+            dismissButton = {
+                TextButton(
+                    enabled = !isSurfaceScanning,
+                    onClick = {
+                        isSurfaceScanning = true
+                        surfaceScanResult = null
+                        scope.launch(Dispatchers.IO) {
+                            val fresh = networkManager.scanDeviceSurface(targetDev.ip)
+                            withContext(Dispatchers.Main) { surfaceScanResult = fresh; isSurfaceScanning = false; refreshLogs() }
+                        }
+                    }
+                ) { Text("Tekrar Tara", color = goldIcon) }
+            }
+        )
+    }
+}
