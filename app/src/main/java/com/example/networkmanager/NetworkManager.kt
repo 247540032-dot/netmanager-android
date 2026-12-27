@@ -12,6 +12,7 @@ data class NetworkDevice(
     val ip: String,
     val mac: String,
     val state: String = "",
+    val hostName: String? = null,
     val isSelf: Boolean = false,
     val isGateway: Boolean = false
 )
@@ -40,7 +41,7 @@ class NetworkManager {
         val entry = "[${timeFormat.format(Date())}] $message"
         synchronized(_logs) {
             _logs.add(0, entry)
-            if (_logs.size > 100) {
+            if (_logs.size > 120) {
                 _logs.removeAt(_logs.lastIndex)
             }
         }
@@ -48,6 +49,20 @@ class NetworkManager {
 
     fun clearLogs() {
         synchronized(_logs) { _logs.clear() }
+    }
+
+    fun translateNeighborState(rawState: String): String {
+        return when (rawState.uppercase(Locale.ROOT)) {
+            "REACHABLE" -> "Ulaşılabilir"
+            "DELAY" -> "Gecikme"
+            "STALE" -> "Beklemede"
+            "PROBE" -> "Yoklanıyor"
+            "PERMANENT" -> "Sabit"
+            "NOARP" -> "ARP Yok"
+            "FAILED" -> "Başarısız"
+            "INCOMPLETE" -> "Eksik"
+            else -> if (rawState.isBlank()) "Bilinmiyor" else rawState
+        }
     }
 
     private fun isValidIp(ip: String): Boolean {
@@ -87,12 +102,12 @@ class NetworkManager {
                 else -> errText
             }
             if (exitCode != 0 && errText.isNotEmpty()) {
-                addLog("ERR ($command): $errText")
+                addLog("HATA ($command): $errText")
             }
             Pair(exitCode == 0, combined)
         } catch (e: Exception) {
             val msg = e.message ?: "Bilinmeyen hata"
-            addLog("EXC ($command): $msg")
+            addLog("İSTİSNA ($command): $msg")
             Pair(false, msg)
         }
     }
@@ -100,7 +115,7 @@ class NetworkManager {
     fun checkRoot(): Boolean {
         val (ok, out) = runRootCommand("id")
         val isRoot = ok && out.contains("uid=0")
-        addLog("Root kontrolü: ${if (isRoot) "OK ($out)" else "Başarısız ($out)"}")
+        addLog("Root kontrolü: ${if (isRoot) "Tamam ($out)" else "Başarısız ($out)"}")
         return isRoot
     }
 
@@ -131,14 +146,71 @@ class NetworkManager {
                 if (match != null) {
                     val ip = match.groupValues[1]
                     if (isValidIp(ip)) {
-                        addLog("Gateway bulundu ($q): $ip")
+                        addLog("Ağ geçidi bulundu ($q): $ip")
                         return ip
                     }
                 }
             }
         }
-        addLog("Gateway bulunamadı (tüm rotalar kontrol edildi).")
+        addLog("Ağ geçidi bulunamadı.")
         return null
+    }
+
+    private fun resolveHostNamesMap(gatewayIp: String?): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+
+        // 1. Yerel dnsmasq / dhcp leases dosyaları varsa oku
+        val leasePaths = listOf(
+            "/data/misc/dhcp/dnsmasq.leases",
+            "/var/lib/misc/dnsmasq.leases",
+            "/tmp/dhcp.leases"
+        )
+        for (path in leasePaths) {
+            val (ok, out) = runRootCommand("cat $path 2>/dev/null")
+            if (ok && out.isNotBlank()) {
+                for (line in out.lines()) {
+                    val parts = line.trim().split("\\s+".toRegex())
+                    if (parts.size >= 4) {
+                        val ip = parts[2]
+                        val name = parts[3]
+                        if (isValidIp(ip) && name != "*" && name.isNotBlank()) {
+                            map[ip] = name
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. /proc/net/ndisc_cache veya mdns/hosts benzeri kayıtlar
+        val (hostsOk, hostsOut) = runRootCommand("cat /etc/hosts 2>/dev/null")
+        if (hostsOk && hostsOut.isNotBlank()) {
+            for (line in hostsOut.lines()) {
+                val clean = line.substringBefore("#").trim()
+                if (clean.isBlank()) continue
+                val parts = clean.split("\\s+".toRegex())
+                if (parts.size >= 2 && isValidIp(parts[0]) && parts[1] != "localhost") {
+                    map.putIfAbsent(parts[0], parts[1])
+                }
+            }
+        }
+
+        // 3. Modem/Gateway üzerinden basit reverse DNS / nslookup / resolve denemesi (varsa)
+        if (gatewayIp != null && isValidIp(gatewayIp)) {
+            val (dnsOk, dnsOut) = runRootCommand("for ip in \$(awk '/^192\\.|^10\\.|^172\\./{print \$1}' /proc/net/arp 2>/dev/null); do h=\$(getent hosts \$ip 2>/dev/null | awk '{print \$2}'); [ -n \"\$h\" ] && echo \"\$ip|\$h\"; done")
+            if (dnsOk && dnsOut.isNotBlank()) {
+                for (line in dnsOut.lines()) {
+                    val parts = line.trim().split("|")
+                    if (parts.size == 2 && isValidIp(parts[0]) && parts[1].isNotBlank()) {
+                        val candidate = parts[1].removeSuffix(".local").removeSuffix(".lan")
+                        if (candidate != parts[0]) {
+                            map.putIfAbsent(parts[0], candidate)
+                        }
+                    }
+                }
+            }
+        }
+
+        return map
     }
 
     fun getMacForIp(ip: String, interfaceName: String = "wlan0"): String? {
@@ -170,7 +242,7 @@ class NetworkManager {
         if (parts.size != 4) return
         val prefix = "${parts[0]}.${parts[1]}.${parts[2]}"
         val sweepCmd = "for i in $(seq 1 254); do ping -c 1 -W 1 $prefix.\$i >/dev/null 2>&1 & done; wait"
-        addLog("Aktif ping taraması başlatıldı: $prefix.1-254")
+        addLog("Aktif tarama başlatıldı: $prefix.1-254")
         runRootCommand(sweepCmd)
     }
 
@@ -182,6 +254,7 @@ class NetworkManager {
         val gatewayIp = findGatewayIpAddress(interfaceName)
 
         performPingSweep(localIp, gatewayIp)
+        val hostNames = resolveHostNamesMap(gatewayIp)
 
         val cmd = if (isValidInterface(interfaceName)) {
             "ip neigh show dev $interfaceName"
@@ -210,18 +283,24 @@ class NetworkManager {
             if (hideIpv6 && ip.contains(":")) continue
             if (seenIps.contains(ip)) continue
 
-            val state = parts.lastOrNull()?.uppercase(Locale.ROOT) ?: ""
-            if (state == "FAILED" || state == "INCOMPLETE") continue
+            val rawState = parts.lastOrNull()?.uppercase(Locale.ROOT) ?: ""
+            if (rawState == "FAILED" || rawState == "INCOMPLETE") continue
 
             val lladdrIndex = parts.indexOf("lladdr")
             if (lladdrIndex != -1 && lladdrIndex + 1 < parts.size) {
                 val mac = parts[lladdrIndex + 1].lowercase(Locale.ROOT)
                 seenIps.add(ip)
+                val resolvedName = when {
+                    ip == gatewayIp -> "Modem (Ağ Geçidi)"
+                    ip == localIp -> "Bu Cihaz"
+                    else -> hostNames[ip]
+                }
                 devices.add(
                     NetworkDevice(
                         ip = ip,
                         mac = mac,
-                        state = state,
+                        state = translateNeighborState(rawState),
+                        hostName = resolvedName,
                         isSelf = (ip == localIp),
                         isGateway = (ip == gatewayIp)
                     )
@@ -265,10 +344,10 @@ class NetworkManager {
         }
 
         val gatewayIp = findGatewayIpAddress(interfaceName)
-            ?: return Pair(false, "Gateway (modem) IP adresi bulunamadı.")
+            ?: return Pair(false, "Ağ geçidi (modem) IP adresi bulunamadı.")
 
         if (targetIp == gatewayIp) {
-            return Pair(false, "Modem (Gateway) doğrudan hedef seçilemez.")
+            return Pair(false, "Modem doğrudan hedef seçilemez.")
         }
 
         val targetMac = getMacForIp(targetIp, interfaceName)
@@ -280,7 +359,7 @@ class NetworkManager {
         val nativeLibPath = "${context.applicationInfo.nativeLibraryDir}/libarpspoof.so"
         if (!File(nativeLibPath).exists()) {
             val msg = "Dahili motor bulunamadı: $nativeLibPath"
-            addLog("ERR: $msg")
+            addLog("HATA: $msg")
             return Pair(false, msg)
         }
 
@@ -294,7 +373,7 @@ class NetworkManager {
             val proc1 = Runtime.getRuntime().exec(arrayOf("su", "-c", cmdToTarget))
             val proc2 = Runtime.getRuntime().exec(arrayOf("su", "-c", cmdToGateway))
 
-            Thread.sleep(400)
+            Thread.sleep(300)
             if (!proc1.isAlive || !proc2.isAlive) {
                 val err1 = readStreamSafe(proc1.errorStream)
                 val err2 = readStreamSafe(proc2.errorStream)
@@ -312,7 +391,7 @@ class NetworkManager {
             Pair(true, okMsg)
         } catch (e: Exception) {
             val msg = "Başlatılamadı: ${e.message}"
-            addLog("EXC: $msg")
+            addLog("İSTİSNA: $msg")
             Pair(false, msg)
         }
     }
@@ -338,7 +417,7 @@ class NetworkManager {
                     runRootCommand("pkill -TERM -f \"libarpspoof\\.so.*(^|[[:space:]])$escapedIp([[:space:]]|$)\"")
                 }
                 stopTrafficMonitor(targetIp)
-                addLog("ARP durduruldu: $targetIp (re-ARP tetiklendi)")
+                addLog("ARP durduruldu: $targetIp")
                 if (activeSpoofProcesses.isEmpty()) {
                     disableIpForwarding()
                 }
@@ -374,7 +453,7 @@ class NetworkManager {
         val cmd = "iptables -I FORWARD -s $ip -j DROP && iptables -I FORWARD -d $ip -j DROP"
         val (ok, out) = runRootCommand(cmd)
         if (ok) {
-            addLog("Cihaz kesildi (DROP + ARP): $ip")
+            addLog("Cihaz kesildi: $ip")
             return Pair(true, "Cihaz kesildi: $ip")
         }
         return Pair(false, "iptables hatası: $out")
@@ -417,17 +496,18 @@ class NetworkManager {
         val monitorLibPath = "${context.applicationInfo.nativeLibraryDir}/libtrafficmon.so"
         if (!File(monitorLibPath).exists()) {
             val msg = "Monitör motoru bulunamadı: $monitorLibPath"
-            addLog("ERR: $msg")
+            addLog("HATA: $msg")
             return Pair(false, msg)
         }
 
         stopTrafficMonitor(targetIp)
 
         return try {
+            // stdbuf/unbuffer yoksa su -c ile doğrudan çalıştırıyoruz
             val cmd = "$monitorLibPath $interfaceName $targetIp"
             val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
 
-            Thread.sleep(250)
+            Thread.sleep(200)
             if (!proc.isAlive) {
                 val err = readStreamSafe(proc.errorStream)
                     .ifBlank { "Monitör başlatılamadı (Root/SELinux kontrol edin)." }
@@ -492,7 +572,7 @@ class NetworkManager {
             Pair(true, "Monitör aktif: $targetIp")
         } catch (e: Exception) {
             val msg = "Monitör başlatılamadı: ${e.message}"
-            addLog("EXC: $msg")
+            addLog("İSTİSNA: $msg")
             Pair(false, msg)
         }
     }
