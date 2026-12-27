@@ -83,6 +83,9 @@ fun NetManagerApp() {
     var monitorTargetIp by remember { mutableStateOf<String?>(null) }
     var trafficEntries by remember { mutableStateOf<List<TrafficEntry>>(emptyList()) }
     var monitorAlive by remember { mutableStateOf(true) }
+    var surfaceTargetDevice by remember { mutableStateOf<NetworkDevice?>(null) }
+    var surfaceScanResult by remember { mutableStateOf<SurfaceScanResult?>(null) }
+    var isSurfaceScanning by remember { mutableStateOf(false) }
 
     // Renk Paleti (Zümrüt Yeşili + Mat Altın Saray Stili)
     val bgColor = if (isDarkTheme) Color(0xFF0E1411) else Color(0xFFF4F7F5)
@@ -685,6 +688,36 @@ fun NetManagerApp() {
                                                     fontWeight = FontWeight.Bold
                                                 )
                                             }
+
+                                            Button(
+                                                onClick = {
+                                                    surfaceTargetDevice = device
+                                                    surfaceScanResult = null
+                                                    isSurfaceScanning = true
+                                                    scope.launch(Dispatchers.IO) {
+                                                        val res = networkManager.scanDeviceSurface(ip)
+                                                        withContext(Dispatchers.Main) {
+                                                            surfaceScanResult = res
+                                                            isSurfaceScanning = false
+                                                            refreshLogs()
+                                                        }
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    backgroundColor = cardBg,
+                                                    contentColor = goldIcon
+                                                ),
+                                                border = BorderStroke(1.dp, goldBorder),
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                                elevation = ButtonDefaults.elevation(0.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Yüzey",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -941,6 +974,137 @@ fun NetManagerApp() {
             dismissButton = {
                 TextButton(onClick = { editingMac = null }) {
                     Text("İptal", color = subTextColor)
+                }
+            }
+        )
+    }
+
+    // Yüzey / Keşif Penceresi (Port, Banner & RTSP)
+    if (surfaceTargetDevice != null) {
+        val targetDev = surfaceTargetDevice!!
+        val res = surfaceScanResult
+        AlertDialog(
+            onDismissRequest = {
+                if (!isSurfaceScanning) {
+                    surfaceTargetDevice = null
+                    surfaceScanResult = null
+                }
+            },
+            backgroundColor = cardBg,
+            title = {
+                Column {
+                    Text(
+                        text = "Yüzey & Keşif • ${targetDev.ip}",
+                        color = emerald,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp
+                    )
+                    if (res != null) {
+                        Text(
+                            text = "${res.deviceClass} • Risk: ${res.riskLevel} (${res.scannedAt})",
+                            color = goldIcon,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 320.dp)
+                ) {
+                    if (isSurfaceScanning) {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            CircularProgressIndicator(color = emerald)
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Port, banner ve RTSP taranıyor...",
+                                color = subTextColor,
+                                fontSize = 13.sp
+                            )
+                        }
+                    } else if (res == null || res.findings.isEmpty()) {
+                        Text(
+                            text = "Açık servis veya kamera portu bulunamadı.",
+                            color = subTextColor,
+                            fontSize = 13.sp
+                        )
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(res.findings, key = { it.port }) { finding ->
+                                Card(
+                                    backgroundColor = bgColor,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (finding.isCameraStream) emerald else goldBorder
+                                    ),
+                                    shape = RoundedCornerShape(10.dp),
+                                    elevation = 0.dp,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text(
+                                            text = "Port ${finding.port} • ${finding.service}",
+                                            color = if (finding.isCameraStream) emerald else textColor,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp
+                                        )
+                                        if (finding.banner.isNotBlank()) {
+                                            Text(
+                                                text = finding.banner,
+                                                color = subTextColor,
+                                                fontSize = 11.sp,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                        }
+                                        if (finding.isCameraStream) {
+                                            Text(
+                                                text = "RTSP: rtsp://${targetDev.ip}:${finding.port}/",
+                                                color = goldIcon,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        surfaceTargetDevice = null
+                        surfaceScanResult = null
+                    }
+                ) {
+                    Text("Kapat", color = emerald, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isSurfaceScanning,
+                    onClick = {
+                        isSurfaceScanning = true
+                        surfaceScanResult = null
+                        scope.launch(Dispatchers.IO) {
+                            val fresh = networkManager.scanDeviceSurface(targetDev.ip)
+                            withContext(Dispatchers.Main) {
+                                surfaceScanResult = fresh
+                                isSurfaceScanning = false
+                                refreshLogs()
+                            }
+                        }
+                    }
+                ) {
+                    Text("Tekrar Tara", color = goldIcon)
                 }
             }
         )
