@@ -113,16 +113,6 @@ fun MonitorDashboardScreen(
     val sniPercent = if (totalRequests > 0) (sniCount * 100) / totalRequests else 0
     val httpPercent = if (totalRequests > 0) (httpCount * 100) / totalRequests else 0
 
-    // En aktif alan adları
-    val topDomains = remember(trafficEntries) {
-        trafficEntries
-            .groupBy { it.domain.ifBlank { "bilinmeyen-hedef" } }
-            .mapValues { (_, list) -> list.sumOf { it.count.coerceAtLeast(1) } }
-            .entries
-            .sortedByDescending { it.value }
-            .take(6)
-    }
-
     val uniqueDomainsCount = remember(trafficEntries) {
         trafficEntries.map { it.domain }.filter { it.isNotBlank() }.toSet().size
     }
@@ -172,6 +162,27 @@ fun MonitorDashboardScreen(
             }
             matchesQuery && matchesFilter
         }.sortedByDescending { it.timestampMs }
+    }
+
+    // En aktif alan adları (seçili filtreye duyarlı)
+    val topDomains = remember(filteredEntries) {
+        filteredEntries
+            .groupBy { it.domain.ifBlank { "bilinmeyen-hedef" } }
+            .mapValues { (_, list) -> list.sumOf { it.count.coerceAtLeast(1) } }
+            .entries
+            .sortedByDescending { it.value }
+            .take(6)
+    }
+
+    val mediaCount = remember(trafficEntries) {
+        trafficEntries.filter { entry ->
+            entry.domain.contains("youtube", ignoreCase = true) ||
+                entry.domain.contains("googlevideo", ignoreCase = true) ||
+                entry.domain.contains("instagram", ignoreCase = true) ||
+                entry.domain.contains("tiktok", ignoreCase = true) ||
+                entry.domain.contains("netflix", ignoreCase = true) ||
+                entry.domain.contains("spotify", ignoreCase = true)
+        }.sumOf { it.count.coerceAtLeast(1) }
     }
 
     Surface(
@@ -368,7 +379,13 @@ fun MonitorDashboardScreen(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf("Tümü", "DNS", "HTTPS (SNI)", "HTTP", "Medya").forEach { filter ->
+                            listOf(
+                                "Tümü" to totalRequests,
+                                "DNS" to dnsCount,
+                                "HTTPS (SNI)" to sniCount,
+                                "HTTP" to httpCount,
+                                "Medya" to mediaCount
+                            ).forEach { (filter, badgeCount) ->
                                 val active = selectedFilter == filter
                                 Surface(
                                     shape = RoundedCornerShape(20.dp),
@@ -377,7 +394,7 @@ fun MonitorDashboardScreen(
                                     modifier = Modifier.clickable { selectedFilter = filter }
                                 ) {
                                     Text(
-                                        text = filter,
+                                        text = "$filter ($badgeCount)",
                                         fontSize = 12.sp,
                                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                         color = if (active) Color(0xFF061A12) else textColor,
@@ -518,12 +535,36 @@ fun MonitorDashboardScreen(
                             elevation = 0.dp,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = "Trafik bekleniyor... Hedef cihazda bir siteye girildiğinde veriler burada akacak.",
-                                fontSize = 13.sp,
-                                color = subTextColor,
-                                modifier = Modifier.padding(18.dp)
-                            )
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = if (selectedFilter != "Tümü" || searchQuery.isNotBlank()) {
+                                        "Seçili filtre ($selectedFilter) için eşleşen kayıt bulunamadı."
+                                    } else {
+                                        "Trafik bekleniyor... Hedef cihazda bir siteye girildiğinde veriler burada akacak."
+                                    },
+                                    fontSize = 13.sp,
+                                    color = subTextColor
+                                )
+                                if (selectedFilter != "Tümü" || searchQuery.isNotBlank()) {
+                                    Button(
+                                        onClick = {
+                                            selectedFilter = "Tümü"
+                                            searchQuery = ""
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            backgroundColor = emerald,
+                                            contentColor = Color(0xFF061A12)
+                                        ),
+                                        elevation = ButtonDefaults.elevation(0.dp)
+                                    ) {
+                                        Text("Filtreyi Sıfırla (Tümü)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
                         }
                     }
                 } else {

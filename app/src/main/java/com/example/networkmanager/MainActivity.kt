@@ -562,6 +562,24 @@ fun NetManagerApp() {
 
                                     if (!isProtected) {
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (isMitmActive) {
+                                                Button(
+                                                    onClick = {
+                                                        monitorTargetIp = ip
+                                                        trafficEntries = networkManager.getTrafficEntries(ip)
+                                                    },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        backgroundColor = emerald,
+                                                        contentColor = Color(0xFF061A12)
+                                                    ),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                    elevation = ButtonDefaults.elevation(0.dp)
+                                                ) {
+                                                    Text("Panel", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+
                                             Button(
                                                 onClick = {
                                                     scope.launch(Dispatchers.IO) {
