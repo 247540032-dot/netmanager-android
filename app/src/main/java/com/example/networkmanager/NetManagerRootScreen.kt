@@ -1,4 +1,4 @@
-package com.example.networkmanager.core
+package com.example.networkmanager
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,6 +23,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.example.networkmanager.core.CommandResult
+import com.example.networkmanager.core.DeviceLabelRecord
+import com.example.networkmanager.core.DoublePoleSeismographCanvas
+import com.example.networkmanager.core.ManualLabelDialog
+import com.example.networkmanager.core.MonitorSettings
+import com.example.networkmanager.core.MonitorSettingsPanel
+import com.example.networkmanager.core.MonitoredDeviceUi
+import com.example.networkmanager.core.PrivacyFormatter
 
 data class MonitorScreenState(
     val settings: MonitorSettings = MonitorSettings(),
