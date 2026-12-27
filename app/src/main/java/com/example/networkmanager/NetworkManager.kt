@@ -27,6 +27,21 @@ data class TrafficEntry(
     val timestampMs: Long = System.currentTimeMillis()
 )
 
+data class PortFinding(
+    val port: Int,
+    val service: String,
+    val banner: String = "",
+    val isCameraStream: Boolean = false
+)
+
+data class SurfaceScanResult(
+    val ip: String,
+    val deviceClass: String,
+    val riskLevel: String, // "Düşük", "Orta", "Yüksek"
+    val findings: List<PortFinding>,
+    val scannedAt: String
+)
+
 class NetworkManager {
 
     private val activeSpoofProcesses = mutableMapOf<String, MutableList<Process>>()
@@ -664,5 +679,97 @@ class NetworkManager {
         } catch (e: Exception) {
             addLog("stopTrafficMonitor hatası: ${e.message}")
         }
+    }
+
+    fun scanDeviceSurface(
+        ip: String,
+        timeoutSec: Int = 1
+    ): SurfaceScanResult {
+        val now = timeFormat.format(Date())
+        if (!isValidIp(ip)) {
+            return SurfaceScanResult(
+                ip = ip,
+                deviceClass = "Geçersiz Hedef",
+                riskLevel = "Düşük",
+                findings = emptyList(),
+                scannedAt = now
+            )
+        }
+
+        val probePorts = listOf(
+            22 to "SSH",
+            23 to "Telnet",
+            53 to "DNS",
+            80 to "HTTP Panel",
+            443 to "HTTPS Panel",
+            445 to "SMB",
+            554 to "RTSP Kamera",
+            1900 to "UPnP/SSDP",
+            5555 to "ADB Debug",
+            8000 to "HTTP Alt",
+            8080 to "HTTP Proxy/Panel",
+            8554 to "RTSP Alt"
+        )
+
+        val findings = mutableListOf<PortFinding>()
+        val safeTimeout = timeoutSec.coerceIn(1, 3)
+
+        for ((port, label) in probePorts) {
+            val probeCmd = "timeout $safeTimeout sh -c 'exec 3<>/dev/tcp/$ip/$port 2>/dev/null && echo OPEN' 2>/dev/null"
+            val (ok, out) = runRootCommand(probeCmd)
+            if (ok && out.contains("OPEN")) {
+                var banner = ""
+                if (port == 80 || port == 8000 || port == 8080) {
+                    val (_, httpOut) = runRootCommand(
+                        "timeout 2 sh -c 'printf "HEAD / HTTP/1.0\r\nHost: $ip\r\n\r\n" >&3; head -n 5 <&3' 2>/dev/null"
+                    )
+                    banner = httpOut.lines().firstOrNull { it.startsWith("Server:", ignoreCase = true) }
+                        ?.substringAfter(":")?.trim() ?: ""
+                } else if (port == 554 || port == 8554) {
+                    val (_, rtspOut) = runRootCommand(
+                        "timeout 2 sh -c 'printf "OPTIONS rtsp://$ip:$port/ RTSP/1.0\r\nCSeq: 1\r\n\r\n" >&3; head -n 4 <&3' 2>/dev/null"
+                    )
+                    banner = rtspOut.lines().firstOrNull { it.startsWith("Server:", ignoreCase = true) || it.startsWith("Public:", ignoreCase = true) }
+                        ?.trim() ?: "RTSP yanıtı"
+                }
+
+                findings.add(
+                    PortFinding(
+                        port = port,
+                        service = label,
+                        banner = banner,
+                        isCameraStream = (port == 554 || port == 8554)
+                    )
+                )
+            }
+        }
+
+        val hasCamera = findings.any { it.isCameraStream }
+        val hasHighRisk = findings.any { it.port in listOf(23, 5555) }
+        val hasMediumRisk = hasCamera || findings.any { it.port in listOf(80, 445, 8000, 8080) }
+
+        val deviceClass = when {
+            hasCamera -> "IP Kamera / NVR"
+            findings.any { it.port == 5555 } -> "Android / Debug Cihaz"
+            findings.any { it.port == 445 } -> "NAS / Paylaşım Sunucusu"
+            findings.any { it.port == 1900 } -> "Medya / Akıllı Cihaz"
+            findings.any { it.port in listOf(80, 443, 8080) } -> "Ağ Cihazı / Yönetim Paneli"
+            else -> "Standart İstemci"
+        }
+
+        val riskLevel = when {
+            hasHighRisk -> "Yüksek"
+            hasMediumRisk -> "Orta"
+            else -> "Düşük"
+        }
+
+        addLog("Yüzey taraması ($ip): $deviceClass • Risk=$riskLevel • ${findings.size} açık port")
+        return SurfaceScanResult(
+            ip = ip,
+            deviceClass = deviceClass,
+            riskLevel = riskLevel,
+            findings = findings,
+            scannedAt = now
+        )
     }
 }
