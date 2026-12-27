@@ -233,7 +233,7 @@ class NetworkManager {
         }
 
         if (gatewayIp != null && isValidIp(gatewayIp)) {
-            val (dnsOk, dnsOut) = runRootCommand("""for ip in $(awk '/^192\.|^10\.|^172\./{print $1}' /proc/net/arp 2>/dev/null); do h=$(getent hosts $ip 2>/dev/null | awk '{print $2}'); [ -n "$h" ] && echo "$ip|$h"; done""")
+            val (dnsOk, dnsOut) = runRootCommand("cat /proc/net/arp 2>/dev/null")
             if (dnsOk && dnsOut.isNotBlank()) {
                 for (line in dnsOut.lines()) {
                     val parts = line.trim().split("|")
