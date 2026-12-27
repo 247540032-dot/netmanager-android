@@ -39,6 +39,44 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+enum class IdentitySource {
+    MANUAL,
+    HOST,
+    VENDOR,
+    UNKNOWN
+}
+
+data class DeviceIdentity(
+    val label: String,
+    val source: IdentitySource
+)
+
+data class MonitoredDeviceUi(
+    val mac: String,
+    val ip: String,
+    val ipv6: String? = null,
+    val identity: DeviceIdentity,
+    val isBlocked: Boolean = false
+)
+
+data class DeviceLabelRecord(
+    val mac: String,
+    val label: String
+)
+
+data class MonitorSettings(
+    val nightMode: Boolean = true,
+    val hideIpv6: Boolean = true
+)
+
+data class MonitorScreenState(
+    val settings: MonitorSettings = MonitorSettings(),
+    val devices: List<MonitoredDeviceUi> = emptyList(),
+    val savedLabels: List<DeviceLabelRecord> = emptyList(),
+    val activeWindowSeconds: Int = 20,
+    val selectedMacForLabel: String? = null
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -72,7 +110,7 @@ fun NetManagerApp() {
 
     var gatewayIp by remember { mutableStateOf<String?>(null) }
     var rootAvailable by remember { mutableStateOf<Boolean?>(null) }
-    var selectedTab by remember { mutableStateOf(0) } // 0: Tümü, 1: Engellenenler
+    var selectedTab by remember { mutableStateOf(0) }
     var isScanning by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Taramak için butona dokunun.") }
     var showSettingsDialog by remember { mutableStateOf(false) }
@@ -87,9 +125,8 @@ fun NetManagerApp() {
     var surfaceScanResult by remember { mutableStateOf<SurfaceScanResult?>(null) }
     var isSurfaceScanning by remember { mutableStateOf(false) }
     var activeWindowSeconds by remember { mutableStateOf(20) }
-    var useRootScreen by remember { mutableStateOf(true) }
+    var useRootScreen by remember { mutableStateOf(false) }
 
-    // Renk Paleti (Zümrüt Yeşili + Mat Altın Saray Stili)
     val bgColor = if (isDarkTheme) Color(0xFF0E1411) else Color(0xFFF4F7F5)
     val cardBg = if (isDarkTheme) Color(0xFF151E1A) else Color(0xFFFFFFFF)
     val textColor = if (isDarkTheme) Color(0xFFECF3EF) else Color(0xFF16211B)
@@ -100,7 +137,6 @@ fun NetManagerApp() {
     val goldIcon = if (isDarkTheme) Color(0xFFD4AF37) else Color(0xFFC49B2A)
     val dangerRed = Color(0xFFEF4444)
 
-    // Gündüz / Gece moduna göre durum çubuğu ikon rengini ayarla
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
@@ -177,7 +213,6 @@ fun NetManagerApp() {
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
-            // Üst Başlık, Log ve Ayarlar Butonları
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -279,25 +314,11 @@ fun NetManagerApp() {
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Yeni Root Ekran / Klasik Liste Geçişi
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Button(
-                    onClick = { useRootScreen = true },
-                    modifier = Modifier.weight(1f).height(38.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, goldBorder),
-                    colors = ButtonDefaults.buttonColors(
-                        backgroundColor = if (useRootScreen) emeraldDark else cardBg,
-                        contentColor = if (useRootScreen) Color.White else textColor
-                    ),
-                    elevation = ButtonDefaults.elevation(0.dp)
-                ) {
-                    Text("Yeni Panel", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
                 Button(
                     onClick = { useRootScreen = false },
                     modifier = Modifier.weight(1f).height(38.dp),
@@ -311,118 +332,37 @@ fun NetManagerApp() {
                 ) {
                     Text("Klasik Liste", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
+                Button(
+                    onClick = { useRootScreen = true },
+                    modifier = Modifier.weight(1f).height(38.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, goldBorder),
+                    colors = ButtonDefaults.buttonColors(
+                        backgroundColor = if (useRootScreen) emeraldDark else cardBg,
+                        contentColor = if (useRootScreen) Color.White else textColor
+                    ),
+                    elevation = ButtonDefaults.elevation(0.dp)
+                ) {
+                    Text("Yeni Panel (Deneysel)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
 
             if (useRootScreen) {
-                val rootState = MonitorScreenState(
-                    settings = MonitorSettings(
-                        nightMode = isDarkTheme,
-                        hideIpv6 = hideIpv6
-                    ),
-                    devices = devices.map { dev ->
-                        val customName = deviceNames[dev.mac]
-                        val label = when {
-                            !customName.isNullOrBlank() -> customName
-                            !dev.hostName.isNullOrBlank() -> dev.hostName
-                            !dev.vendor.isNullOrBlank() -> "${dev.vendor} Cihazı"
-                            else -> "Bilinmeyen Cihaz"
-                        }
-                        MonitoredDeviceUi(
-                            mac = dev.mac,
-                            ip = dev.ip,
-                            ipv6 = null,
-                            identity = DeviceIdentity(label = label, source = IdentitySource.MANUAL),
-                            isBlocked = blockedIps.contains(dev.ip)
-                        )
-                    },
-                    savedLabels = deviceNames.map { (mac, label) ->
-                        DeviceLabelRecord(mac = mac, label = label)
-                    },
-                    activeWindowSeconds = activeWindowSeconds,
-                    selectedMacForLabel = editingMac
-                )
-
-                Box(modifier = Modifier.weight(1f)) {
-                    NetManagerRootScreen(
-                        state = rootState,
-                        onUpdateSettings = { next ->
-                            isDarkTheme = next.nightMode
-                            hideIpv6 = next.hideIpv6
-                            prefs.edit()
-                                .putBoolean("dark_theme", next.nightMode)
-                                .putBoolean("hide_ipv6", next.hideIpv6)
-                                .apply()
-                        },
-                        onWindowChange = { sec -> activeWindowSeconds = sec },
-                        onOpenLabelDialog = { mac ->
-                            editingMac = mac
-                            editingNameInput = mac?.let { deviceNames[it] }.orEmpty()
-                        },
-                        onSaveManualLabel = { mac, label ->
-                            val trimmed = label.trim()
-                            if (trimmed.isEmpty()) {
-                                prefs.edit().remove("name_$mac").apply()
-                                deviceNames = deviceNames - mac
-                            } else {
-                                prefs.edit().putString("name_$mac", trimmed).apply()
-                                deviceNames = deviceNames + (mac to trimmed)
-                            }
-                            editingMac = null
-                        },
-                        onDeleteLabel = { mac ->
-                            prefs.edit().remove("name_$mac").apply()
-                            deviceNames = deviceNames - mac
-                        },
-                        onClearAllLabels = {
-                            deviceNames.keys.forEach { prefs.edit().remove("name_$it").apply() }
-                            deviceNames = emptyMap()
-                        },
-                        onBlockDevice = { uiDev ->
-                            scope.launch(Dispatchers.IO) {
-                                val (ok, msg) = networkManager.blockDevice(context, uiDev.ip, interfaceName)
-                                withContext(Dispatchers.Main) {
-                                    if (ok) {
-                                        blockedIps = blockedIps + uiDev.ip
-                                        activeMitmIps = activeMitmIps + uiDev.ip
-                                    }
-                                    refreshLogs()
-                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        },
-                        onUnblockDevice = { uiDev ->
-                            scope.launch(Dispatchers.IO) {
-                                val ok = networkManager.unblockDevice(uiDev.ip)
-                                networkManager.stopArpSpoof(uiDev.ip)
-                                withContext(Dispatchers.Main) {
-                                    if (ok) {
-                                        blockedIps = blockedIps - uiDev.ip
-                                        activeMitmIps = activeMitmIps - uiDev.ip
-                                    }
-                                    refreshLogs()
-                                    Toast.makeText(context, if (ok) "Açıldı" else "Hata", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        },
-                        onRollbackAll = {
-                            scope.launch(Dispatchers.IO) {
-                                blockedIps.forEach { networkManager.unblockDevice(it) }
-                                networkManager.stopArpSpoof(null)
-                                withContext(Dispatchers.Main) {
-                                    blockedIps = emptySet()
-                                    activeMitmIps = emptySet()
-                                    monitorTargetIp = null
-                                    refreshLogs()
-                                    Toast.makeText(context, "Geri alındı", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Yeni panel modülü şu an kapalı; Klasik Liste üzerinden tarama, MITM, Kes/Aç ve Yüzey özelliklerini kullanabilirsin.",
+                        fontSize = 13.sp,
+                        color = subTextColor
                     )
                 }
             } else {
-                // İstatistik Kartları
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -480,7 +420,6 @@ fun NetManagerApp() {
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Cihazları Tara Butonu
                 Button(
                     onClick = { scanDevices() },
                     enabled = !isScanning,
@@ -511,7 +450,6 @@ fun NetManagerApp() {
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Filtre Sekmeleri
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -559,7 +497,6 @@ fun NetManagerApp() {
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Cihaz Listesi
                 Box(modifier = Modifier.weight(1f)) {
                     if (displayedDevices.isEmpty()) {
                         Box(
@@ -873,7 +810,6 @@ fun NetManagerApp() {
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Tüm Engelleri ve MITM'leri Sıfırla
                 Button(
                     onClick = {
                         scope.launch(Dispatchers.IO) {
@@ -915,7 +851,6 @@ fun NetManagerApp() {
         }
     }
 
-    // Tam Ekran Zümrüt & Altın Trafik Analiz Paneli
     if (monitorTargetIp != null) {
         val target = monitorTargetIp!!
         MonitorDashboardScreen(
@@ -955,17 +890,12 @@ fun NetManagerApp() {
         )
     }
 
-    // Canlı Log Penceresi
     if (showLogsDialog) {
         AlertDialog(
             onDismissRequest = { showLogsDialog = false },
             backgroundColor = cardBg,
             title = {
-                Text(
-                    text = "İşlem Kayıtları (Log)",
-                    color = emerald,
-                    fontWeight = FontWeight.Bold
-                )
+                Text("İşlem Kayıtları (Log)", color = emerald, fontWeight = FontWeight.Bold)
             },
             text = {
                 Box(
@@ -974,11 +904,7 @@ fun NetManagerApp() {
                         .heightIn(min = 120.dp, max = 320.dp)
                 ) {
                     if (logEntries.isEmpty()) {
-                        Text(
-                            text = "Henüz kayıt yok.",
-                            color = subTextColor,
-                            fontSize = 13.sp
-                        )
+                        Text("Henüz kayıt yok.", color = subTextColor, fontSize = 13.sp)
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(logEntries) { entry ->
@@ -1009,17 +935,12 @@ fun NetManagerApp() {
         )
     }
 
-    // Ayarlar Penceresi
     if (showSettingsDialog) {
         AlertDialog(
             onDismissRequest = { showSettingsDialog = false },
             backgroundColor = cardBg,
             title = {
-                Text(
-                    text = "Ayarlar",
-                    color = goldIcon,
-                    fontWeight = FontWeight.Bold
-                )
+                Text("Ayarlar", color = goldIcon, fontWeight = FontWeight.Bold)
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1079,8 +1000,7 @@ fun NetManagerApp() {
         )
     }
 
-    // Cihaz İsim Düzenleme Penceresi
-    if (editingMac != null && !useRootScreen) {
+    if (editingMac != null) {
         val targetMac = editingMac!!
         AlertDialog(
             onDismissRequest = { editingMac = null },
@@ -1124,7 +1044,6 @@ fun NetManagerApp() {
         )
     }
 
-    // Yüzey / Keşif Penceresi (Port, Banner & RTSP)
     if (surfaceTargetDevice != null) {
         val targetDev = surfaceTargetDevice!!
         val res = surfaceScanResult
