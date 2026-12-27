@@ -80,7 +80,6 @@ fun NetManagerApp() {
     var editingNameInput by remember { mutableStateOf("") }
     var monitorTargetIp by remember { mutableStateOf<String?>(null) }
     var trafficEntries by remember { mutableStateOf<List<TrafficEntry>>(emptyList()) }
-    var hideNoiseDomains by remember { mutableStateOf(true) }
 
     // Renk Paleti (Zümrüt Yeşili + Mat Altın Saray Stili)
     val bgColor = if (isDarkTheme) Color(0xFF0E1411) else Color(0xFFF4F7F5)
@@ -121,7 +120,7 @@ fun NetManagerApp() {
             trafficEntries = withContext(Dispatchers.IO) {
                 networkManager.getTrafficEntries(target)
             }
-            delay(800)
+            delay(350)
         }
     }
 
@@ -192,7 +191,7 @@ fun NetManagerApp() {
                     }
                     Text(
                         text = buildString {
-                            append(if (gatewayIp != null) "Gateway: $gatewayIp" else "Gateway: Bulunamadı")
+                            append(if (gatewayIp != null) "Ağ Geçidi: $gatewayIp" else "Ağ Geçidi: Bulunamadı")
                             append(" • Root: ")
                             append(
                                 when (rootAvailable) {
@@ -458,9 +457,14 @@ fun NetManagerApp() {
                                     Spacer(modifier = Modifier.width(10.dp))
 
                                     Column(modifier = Modifier.weight(1f)) {
+                                        val displayTitle = when {
+                                            !customName.isNullOrBlank() -> customName
+                                            !device.hostName.isNullOrBlank() -> device.hostName
+                                            else -> "Bilinmeyen Cihaz"
+                                        }
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
-                                                text = if (!customName.isNullOrBlank()) customName else ip,
+                                                text = displayTitle,
                                                 fontSize = 15.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = textColor
@@ -478,13 +482,11 @@ fun NetManagerApp() {
                                                     }
                                             )
                                         }
-                                        if (!customName.isNullOrBlank()) {
-                                            Text(
-                                                text = "IP: $ip",
-                                                fontSize = 12.sp,
-                                                color = subTextColor
-                                            )
-                                        }
+                                        Text(
+                                            text = "IP: $ip",
+                                            fontSize = 12.sp,
+                                            color = subTextColor
+                                        )
                                         Text(
                                             text = "MAC: $mac" + if (device.state.isNotBlank()) " • ${device.state}" else "",
                                             fontSize = 11.sp,
@@ -705,8 +707,15 @@ fun NetManagerApp() {
             targetIp = target,
             trafficEntries = trafficEntries,
             isDarkTheme = isDarkTheme,
-            hideNoiseDomains = hideNoiseDomains,
-            onToggleNoise = { hideNoiseDomains = it },
+            onRefresh = {
+                scope.launch(Dispatchers.IO) {
+                    val fresh = networkManager.getTrafficEntries(target)
+                    withContext(Dispatchers.Main) {
+                        trafficEntries = fresh
+                        Toast.makeText(context, "Akış yenilendi", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
             onClear = {
                 networkManager.clearTrafficEntries(target)
                 trafficEntries = emptyList()
