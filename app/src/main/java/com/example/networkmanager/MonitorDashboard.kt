@@ -1,8 +1,13 @@
 package com.example.networkmanager
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -12,6 +17,7 @@ import androidx.compose.material.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,22 +29,73 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+private fun detectServiceLabel(domain: String): String {
+    val d = domain.lowercase()
+    return when {
+        d.contains("youtube") || d.contains("youtu.be") || d.contains("googlevideo") || d.contains("ytimg") -> "YouTube"
+        d.contains("instagram") || d.contains("cdninstagram") -> "Instagram"
+        d.contains("whatsapp") || d.contains("wa.me") -> "WhatsApp"
+        d.contains("facebook") || d.contains("fbcdn") || d.contains("fb.com") -> "Facebook"
+        d.contains("tiktok") || d.contains("tiktokcdn") -> "TikTok"
+        d.contains("twitter") || d.contains("twimg") || d.contains("t.co") || d.endsWith(".x.com") || d == "x.com" -> "X"
+        d.contains("google") || d.contains("gstatic") || d.contains("googleapis") -> "Google"
+        d.contains("netflix") || d.contains("nflxvideo") -> "Netflix"
+        d.contains("spotify") || d.contains("scdn.co") -> "Spotify"
+        d.contains("telegram") || d.contains("t.me") -> "Telegram"
+        d.contains("amazon") || d.contains("cloudfront") -> "Amazon"
+        d.contains("apple") || d.contains("icloud") -> "Apple"
+        else -> {
+            val parts = d.split(".").filter { it.isNotBlank() }
+            val root = when {
+                parts.size >= 3 && parts[parts.size - 2] in listOf("com", "co", "net", "org", "gov", "edu") -> parts[parts.size - 3]
+                parts.size >= 2 -> parts[parts.size - 2]
+                else -> d
+            }
+            root.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        }
+    }
+}
+
+private fun openInChrome(context: Context, domain: String) {
+    val cleanDomain = domain.trim().removePrefix("https://").removePrefix("http://").substringBefore("/")
+    if (cleanDomain.isBlank()) return
+    val uri = Uri.parse("https://$cleanDomain")
+    try {
+        val chromeIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+            setPackage("com.android.chrome")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chromeIntent)
+    } catch (_: Exception) {
+        try {
+            val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(fallback)
+        } catch (_: Exception) {
+            Toast.makeText(context, "Bağlantı açılamadı: $cleanDomain", Toast.LENGTH_SHORT).show()
+        }
+    }
+}
+
 @Composable
 fun MonitorDashboardScreen(
     targetIp: String,
     trafficEntries: List<TrafficEntry>,
     isDarkTheme: Boolean,
-    hideNoiseDomains: Boolean,
-    onToggleNoise: (Boolean) -> Unit,
+    onRefresh: () -> Unit,
     onClear: () -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
+
     // Zümrüt Yeşili + Mat Altın Palet
     val bgColor = if (isDarkTheme) Color(0xFF0E1411) else Color(0xFFF4F7F5)
     val cardBg = if (isDarkTheme) Color(0xFF151E1A) else Color(0xFFFFFFFF)
@@ -51,23 +108,7 @@ fun MonitorDashboardScreen(
     val gold = if (isDarkTheme) Color(0xFFD4AF37) else Color(0xFFC49B2A)
     val goldBorder = if (isDarkTheme) Color(0xFF8C7332) else Color(0xFFD1B36A)
 
-    val noiseKeywords = listOf(
-        "doubleclick", "fbcdn", "cloudfront", "mncdn",
-        "google-analytics", "googletagmanager", "googlesyndication",
-        "gstatic", "crashlytics", "app-measurement", "istatistik",
-        "metrics", "telemetry", "adservice", "pagead", "pixel"
-    )
-
-    val filteredEntries = if (hideNoiseDomains) {
-        trafficEntries.filter { entry ->
-            val d = entry.domain.lowercase()
-            noiseKeywords.none { d.contains(it) }
-        }
-    } else {
-        trafficEntries
-    }
-
-    // İstatistik Hesaplamaları
+    // İstatistik Hesaplamaları (Sade Mod kaldırıldı; tüm kayıtlar dahil)
     val totalRequests = trafficEntries.sumOf { it.count }
     val dnsRequests = trafficEntries.filter { it.type == "DNS" }.sumOf { it.count }
     val sniRequests = trafficEntries.filter { it.type == "SNI" }.sumOf { it.count }
@@ -75,7 +116,7 @@ fun MonitorDashboardScreen(
     val dnsPercent = (dnsRequests * 100f / safeTotal)
     val sniPercent = (sniRequests * 100f / safeTotal)
 
-    // Son 20 saniyelik dalgalı aktivite verisi (.filter().size kullanarak çakışma önlendi)
+    // Son 20 saniyelik dalgalı aktivite verisi
     val nowMs = System.currentTimeMillis()
     val wavePoints = List(20) { idx ->
         val start = nowMs - (20 - idx) * 1000L
@@ -85,7 +126,7 @@ fun MonitorDashboardScreen(
     val maxWave = (wavePoints.maxOrNull() ?: 1f).coerceAtLeast(1f)
 
     // En çok çağrılan ilk 4 site
-    val topDomains = filteredEntries
+    val topDomains = trafficEntries
         .groupBy { it.domain }
         .mapValues { (_, list) -> list.sumOf { it.count } }
         .entries
@@ -104,7 +145,7 @@ fun MonitorDashboardScreen(
                 .navigationBarsPadding()
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
-            // Üst Bar
+            // Üst Bar (Geri + Yenile + Temizle)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -143,18 +184,27 @@ fun MonitorDashboardScreen(
                     }
                 }
 
-                IconButton(onClick = onClear) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "Temizle",
-                        tint = subTextColor
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onRefresh) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Yenile",
+                            tint = emerald
+                        )
+                    }
+                    IconButton(onClick = onClear) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Temizle",
+                            tint = subTextColor
+                        )
+                    }
                 }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // 1. Kart: 3'lü Dairesel Gösterge (Halkalar)
+            // 1. Kart: 3'lü Dairesel Gösterge
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -222,7 +272,7 @@ fun MonitorDashboardScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Maks: ${maxWave.toInt()} paket/sn",
+                            text = "En yüksek: ${maxWave.toInt()} paket/sn",
                             color = emerald,
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace
@@ -245,7 +295,7 @@ fun MonitorDashboardScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 3. Kart: En Çok Çağrılan Siteler (Yatay Mini Barlar)
+            // 3. Kart: En Çok Çağrılan Siteler (Platform Etiketli + Chrome'da Açılabilir)
             if (topDomains.isNotEmpty()) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -256,21 +306,39 @@ fun MonitorDashboardScreen(
                 ) {
                     Column(
                         modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "En Aktif Alan Adları",
-                            color = textColor,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "En Aktif Alan Adları",
+                                color = textColor,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Chrome'da açmak için dokun",
+                                color = gold,
+                                fontSize = 10.sp
+                            )
+                        }
                         topDomains.forEachIndexed { idx, (domain, count) ->
                             val ratio = (count.toFloat() / maxDomainCount.toFloat()).coerceIn(0.08f, 1f)
                             val barColor = if (idx % 2 == 0) emerald else gold
-                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            val serviceLabel = detectServiceLabel(domain)
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { openInChrome(context, domain) }
+                            ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
                                         text = domain,
@@ -280,10 +348,23 @@ fun MonitorDashboardScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(5.dp),
+                                        color = barColor.copy(alpha = 0.16f)
+                                    ) {
+                                        Text(
+                                            text = serviceLabel,
+                                            color = barColor,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = "×$count",
-                                        color = barColor,
+                                        color = textColor,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         fontFamily = FontFamily.Monospace
@@ -311,53 +392,24 @@ fun MonitorDashboardScreen(
                 Spacer(modifier = Modifier.height(10.dp))
             }
 
-            // Sade Mod Satırı
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Canlı Akış (${filteredEntries.size})",
-                    color = textColor,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "Sade Mod",
-                        color = subTextColor,
-                        fontSize = 11.sp
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Switch(
-                        checked = hideNoiseDomains,
-                        onCheckedChange = onToggleNoise,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = emerald,
-                            checkedTrackColor = emeraldDark
-                        )
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(4.dp))
+            // Canlı Akış Başlığı
+            Text(
+                text = "Canlı Akış (${trafficEntries.size})",
+                color = textColor,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+            )
 
             // 4. Canlı Alan Adı Listesi
             Box(modifier = Modifier.weight(1f)) {
-                if (filteredEntries.isEmpty()) {
+                if (trafficEntries.isEmpty()) {
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (trafficEntries.isEmpty()) {
-                                "Trafik bekleniyor... Hedef cihazda bir siteye girildiğinde veriler burada akacak."
-                            } else {
-                                "Kayıtlar Sade Mod filtresinde gizlendi."
-                            },
+                            text = "Trafik bekleniyor... Hedef cihazda bir siteye girildiğinde veriler burada akacak.",
                             color = subTextColor,
                             fontSize = 12.sp
                         )
@@ -367,13 +419,15 @@ fun MonitorDashboardScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(filteredEntries, key = { "${it.type}_${it.domain}" }) { item ->
+                        items(trafficEntries, key = { "${it.type}_${it.domain}" }) { item ->
                             val badgeColor = if (item.type == "DNS") gold else emerald
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = cardBg,
                                 border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.35f)),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { openInChrome(context, item.domain) }
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -507,7 +561,6 @@ private fun WaveAreaChart(
         val h = size.height
         if (points.size < 2 || w <= 0f || h <= 0f) return@Canvas
 
-        // Yatay kılavuz çizgileri
         for (i in 1..3) {
             val y = h * (i / 4f)
             drawLine(
