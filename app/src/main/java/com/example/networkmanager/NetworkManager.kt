@@ -102,7 +102,7 @@ class NetworkManager {
     }
 
     private fun isValidIp(ip: String): Boolean {
-        val ipv4Regex = Regex("^((25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(25[0-5]|2[0-4]\d|[01]?\d\d?)$")
+        val ipv4Regex = Regex("""^((25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(25[0-5]|2[0-4]\d|[01]?\d\d?)$""")
         return ipv4Regex.matches(ip)
     }
 
@@ -163,7 +163,7 @@ class NetworkManager {
         if (!isValidInterface(interfaceName)) return null
         val (ok, out) = runRootCommand("ip -4 addr show dev $interfaceName")
         if (!ok || out.isBlank()) return null
-        val match = Regex("inet\s+(\d+\.\d+\.\d+\.\d+)/").find(out)
+        val match = Regex("""inet\s+(\d+\.\d+\.\d+\.\d+)/""").find(out)
         return match?.groupValues?.get(1)
     }
 
@@ -182,7 +182,7 @@ class NetworkManager {
             if (!success || output.isBlank()) continue
             for (line in output.lines()) {
                 val trimmed = line.trim()
-                val match = Regex("\bvia\s+(\d+\.\d+\.\d+\.\d+)\b").find(trimmed)
+                val match = Regex("""\bvia\s+(\d+\.\d+\.\d+\.\d+)\b""").find(trimmed)
                 if (match != null) {
                     val ip = match.groupValues[1]
                     if (isValidIp(ip)) {
@@ -208,7 +208,7 @@ class NetworkManager {
             val (ok, out) = runRootCommand("cat $path 2>/dev/null")
             if (ok && out.isNotBlank()) {
                 for (line in out.lines()) {
-                    val parts = line.trim().split("\s+".toRegex())
+                    val parts = line.trim().split(Regex("""\s+"""))
                     if (parts.size >= 4) {
                         val ip = parts[2]
                         val name = parts[3]
@@ -225,7 +225,7 @@ class NetworkManager {
             for (line in hostsOut.lines()) {
                 val clean = line.substringBefore("#").trim()
                 if (clean.isBlank()) continue
-                val parts = clean.split("\s+".toRegex())
+                val parts = clean.split(Regex("""\s+"""))
                 if (parts.size >= 2 && isValidIp(parts[0]) && parts[1] != "localhost") {
                     map.putIfAbsent(parts[0], parts[1])
                 }
@@ -255,7 +255,7 @@ class NetworkManager {
         val devClause = if (isValidInterface(interfaceName)) "dev $interfaceName" else ""
         val (ok, output) = runRootCommand("ip neigh show $ip $devClause".trim())
         if (ok && output.isNotBlank()) {
-            val parts = output.trim().split("\s+".toRegex())
+            val parts = output.trim().split(Regex("""\s+"""))
             val lladdrIdx = parts.indexOf("lladdr")
             if (lladdrIdx != -1 && lladdrIdx + 1 < parts.size) {
                 return parts[lladdrIdx + 1].lowercase(Locale.ROOT)
@@ -264,7 +264,7 @@ class NetworkManager {
         runRootCommand("ping -c 1 -W 1 $ip > /dev/null 2>&1")
         val (ok2, output2) = runRootCommand("ip neigh show $ip")
         if (ok2 && output2.isNotBlank()) {
-            val parts = output2.trim().split("\s+".toRegex())
+            val parts = output2.trim().split(Regex("""\s+"""))
             val lladdrIdx = parts.indexOf("lladdr")
             if (lladdrIdx != -1 && lladdrIdx + 1 < parts.size) {
                 return parts[lladdrIdx + 1].lowercase(Locale.ROOT)
@@ -313,7 +313,7 @@ class NetworkManager {
         val seenIps = mutableSetOf<String>()
 
         for (line in finalOutput.lines()) {
-            val parts = line.trim().split("\s+".toRegex())
+            val parts = line.trim().split(Regex("""\s+"""))
             if (parts.size < 4) continue
 
             val ip = parts[0]
@@ -473,8 +473,8 @@ class NetworkManager {
             if (targetIp != null) {
                 activeSpoofProcesses.remove(targetIp)?.forEach { it.destroy() }
                 if (isValidIp(targetIp)) {
-                    val escapedIp = targetIp.replace(".", "\.")
-                    runRootCommand("pkill -TERM -f \"libarpspoof\.so.*(^|[[:space:]])$escapedIp([[:space:]]|$)\"")
+                    val escapedIp = Regex.escape(targetIp)
+                    runRootCommand("""pkill -TERM -f "libarpspoof\.so.*(^|[[:space:]])$escapedIp([[:space:]]|$)" """)
                 }
                 stopTrafficMonitor(targetIp)
                 addLog("ARP durduruldu: $targetIp")
@@ -485,7 +485,7 @@ class NetworkManager {
                 stopTrafficMonitor(null)
                 activeSpoofProcesses.values.flatten().forEach { it.destroy() }
                 activeSpoofProcesses.clear()
-                runRootCommand("pkill -TERM -f libarpspoof\.so")
+                runRootCommand("""pkill -TERM -f libarpspoof\.so""")
                 disableIpForwarding()
                 addLog("Tüm ARP oturumları durduruldu.")
             }
@@ -668,13 +668,13 @@ class NetworkManager {
             if (targetIp != null) {
                 activeMonitorProcesses.remove(targetIp)?.destroy()
                 if (isValidIp(targetIp)) {
-                    val escapedIp = targetIp.replace(".", "\.")
-                    runRootCommand("pkill -TERM -f \"libtrafficmon\.so.*(^|[[:space:]])$escapedIp([[:space:]]|$)\"")
+                    val escapedIp = Regex.escape(targetIp)
+                    runRootCommand("""pkill -TERM -f "libtrafficmon\.so.*(^|[[:space:]])$escapedIp([[:space:]]|$)" """)
                 }
             } else {
                 activeMonitorProcesses.values.forEach { it.destroy() }
                 activeMonitorProcesses.clear()
-                runRootCommand("pkill -TERM -f libtrafficmon\.so")
+                runRootCommand("""pkill -TERM -f libtrafficmon\.so""")
             }
         } catch (e: Exception) {
             addLog("stopTrafficMonitor hatası: ${e.message}")
@@ -721,13 +721,13 @@ class NetworkManager {
                 var banner = ""
                 if (port == 80 || port == 8000 || port == 8080) {
                     val (_, httpOut) = runRootCommand(
-                        "timeout 2 sh -c 'printf "HEAD / HTTP/1.0\r\nHost: $ip\r\n\r\n" >&3; head -n 5 <&3' 2>/dev/null"
+                        """timeout 2 sh -c 'printf "HEAD / HTTP/1.0\r\nHost: $ip\r\n\r\n" >&3; head -n 5 <&3' 2>/dev/null"""
                     )
                     banner = httpOut.lines().firstOrNull { it.startsWith("Server:", ignoreCase = true) }
                         ?.substringAfter(":")?.trim() ?: ""
                 } else if (port == 554 || port == 8554) {
                     val (_, rtspOut) = runRootCommand(
-                        "timeout 2 sh -c 'printf "OPTIONS rtsp://$ip:$port/ RTSP/1.0\r\nCSeq: 1\r\n\r\n" >&3; head -n 4 <&3' 2>/dev/null"
+                        """timeout 2 sh -c 'printf "OPTIONS rtsp://$ip:$port/ RTSP/1.0\r\nCSeq: 1\r\n\r\n" >&3; head -n 4 <&3' 2>/dev/null"""
                     )
                     banner = rtspOut.lines().firstOrNull { it.startsWith("Server:", ignoreCase = true) || it.startsWith("Public:", ignoreCase = true) }
                         ?.trim() ?: "RTSP yanıtı"
