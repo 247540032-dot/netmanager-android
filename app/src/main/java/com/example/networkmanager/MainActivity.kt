@@ -2,6 +2,7 @@ package com.example.networkmanager
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -80,6 +81,7 @@ fun NetManagerApp() {
     var editingNameInput by remember { mutableStateOf("") }
     var monitorTargetIp by remember { mutableStateOf<String?>(null) }
     var trafficEntries by remember { mutableStateOf<List<TrafficEntry>>(emptyList()) }
+    var monitorAlive by remember { mutableStateOf(true) }
 
     // Renk Paleti (Zümrüt Yeşili + Mat Altın Saray Stili)
     val bgColor = if (isDarkTheme) Color(0xFF0E1411) else Color(0xFFF4F7F5)
@@ -116,10 +118,14 @@ fun NetManagerApp() {
 
     LaunchedEffect(monitorTargetIp) {
         while (monitorTargetIp != null) {
-            val target = monitorTargetIp
-            trafficEntries = withContext(Dispatchers.IO) {
-                networkManager.getTrafficEntries(target)
+            val target = monitorTargetIp!!
+            val (entries, alive) = withContext(Dispatchers.IO) {
+                val e = networkManager.getTrafficEntries(target)
+                val a = networkManager.isMonitorActive(target)
+                Pair(e, a)
             }
+            trafficEntries = entries
+            monitorAlive = alive
             delay(350)
         }
     }
@@ -460,6 +466,7 @@ fun NetManagerApp() {
                                         val displayTitle = when {
                                             !customName.isNullOrBlank() -> customName
                                             !device.hostName.isNullOrBlank() -> device.hostName
+                                            !device.vendor.isNullOrBlank() -> "${device.vendor} Cihazı"
                                             else -> "Bilinmeyen Cihaz"
                                         }
                                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -707,12 +714,28 @@ fun NetManagerApp() {
             targetIp = target,
             trafficEntries = trafficEntries,
             isDarkTheme = isDarkTheme,
+            isMonitorAlive = monitorAlive,
             onRefresh = {
                 scope.launch(Dispatchers.IO) {
                     val fresh = networkManager.getTrafficEntries(target)
+                    val alive = networkManager.isMonitorActive(target)
                     withContext(Dispatchers.Main) {
                         trafficEntries = fresh
+                        monitorAlive = alive
                         Toast.makeText(context, "Akış yenilendi", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onShareReport = {
+                scope.launch(Dispatchers.IO) {
+                    val report = networkManager.exportSessionReport(target)
+                    withContext(Dispatchers.Main) {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "NetManager Raporu - $target")
+                            putExtra(Intent.EXTRA_TEXT, report)
+                        }
+                        context.startActivity(Intent.createChooser(intent, "Oturum Raporunu Paylaş"))
                     }
                 }
             },
