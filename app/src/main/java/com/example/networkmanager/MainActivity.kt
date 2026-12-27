@@ -468,115 +468,136 @@ fun NetManagerApp() {
                                         }
                                     }
                             ) {
-                                Row(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(10.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                when {
-                                                    isBlocked -> dangerRed
-                                                    isProtected -> goldIcon
-                                                    else -> emerald
-                                                }
-                                            )
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        val displayTitle = when {
-                                            !customName.isNullOrBlank() -> customName
-                                            !device.hostName.isNullOrBlank() -> device.hostName
-                                            !device.vendor.isNullOrBlank() -> "${device.vendor} Cihazı"
-                                            else -> "Bilinmeyen Cihaz"
-                                        }
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                text = displayTitle,
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = textColor
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Icon(
-                                                imageVector = Icons.Default.Edit,
-                                                contentDescription = "İsim Düzenle",
-                                                tint = goldIcon,
-                                                modifier = Modifier
-                                                    .size(16.dp)
-                                                    .clickable {
-                                                        editingMac = mac
-                                                        editingNameInput = customName ?: ""
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    when {
+                                                        isBlocked -> dangerRed
+                                                        isProtected -> goldIcon
+                                                        else -> emerald
                                                     }
-                                            )
-                                        }
-                                        Text(text = "IP: $ip", fontSize = 12.sp, color = subTextColor)
-                                        Text(
-                                            text = "MAC: $mac" + if (device.state.isNotBlank()) " • ${device.state}" else "",
-                                            fontSize = 11.sp,
-                                            color = subTextColor
-                                        )
-                                        if (device.isGateway) {
-                                            Text(
-                                                text = "◆ Modem (Gateway) • Korumalı (Chrome'da açmak için dokun)",
-                                                fontSize = 11.sp,
-                                                color = goldIcon,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        } else if (device.isSelf) {
-                                            Text(
-                                                text = "◆ Bu Cihaz • Korumalı",
-                                                fontSize = 11.sp,
-                                                color = goldIcon,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        } else if (isMitmActive) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Text(
-                                                    text = "● ARP/MITM Aktif",
-                                                    fontSize = 11.sp,
-                                                    color = emerald,
-                                                    fontWeight = FontWeight.SemiBold
                                                 )
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            val displayTitle = when {
+                                                !customName.isNullOrBlank() -> customName
+                                                !device.hostName.isNullOrBlank() -> device.hostName
+                                                !device.vendor.isNullOrBlank() -> "${device.vendor} Cihazı"
+                                                else -> "Bilinmeyen Cihaz"
+                                            }
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Text(
-                                                    text = "[Canlı Monitör]",
+                                                    text = displayTitle,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = textColor,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Icon(
+                                                    imageVector = Icons.Default.Edit,
+                                                    contentDescription = "İsim Düzenle",
+                                                    tint = goldIcon,
+                                                    modifier = Modifier
+                                                        .size(16.dp)
+                                                        .clickable {
+                                                            editingMac = mac
+                                                            editingNameInput = customName ?: ""
+                                                        }
+                                                )
+                                            }
+                                            Text(
+                                                text = "IP: $ip",
+                                                fontSize = 12.sp,
+                                                color = subTextColor,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                            Text(
+                                                text = "MAC: $mac" + if (device.state.isNotBlank()) " • ${device.state}" else "",
+                                                fontSize = 11.sp,
+                                                color = subTextColor,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                            if (device.isGateway) {
+                                                Text(
+                                                    text = "◆ Modem (Gateway) • Korumalı (Chrome'da açmak için dokun)",
                                                     fontSize = 11.sp,
                                                     color = goldIcon,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.clickable {
-                                                        monitorTargetIp = ip
-                                                        trafficEntries = networkManager.getTrafficEntries(ip)
-                                                    }
+                                                    fontWeight = FontWeight.SemiBold
                                                 )
+                                            } else if (device.isSelf) {
+                                                Text(
+                                                    text = "◆ Bu Cihaz • Korumalı",
+                                                    fontSize = 11.sp,
+                                                    color = goldIcon,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            } else if (isMitmActive) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "● ARP/MITM Aktif",
+                                                        fontSize = 11.sp,
+                                                        color = emerald,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        softWrap = false
+                                                    )
+                                                    Text(
+                                                        text = "[Canlı Monitör]",
+                                                        fontSize = 11.sp,
+                                                        color = goldIcon,
+                                                        fontWeight = FontWeight.Bold,
+                                                        softWrap = false,
+                                                        modifier = Modifier.clickable {
+                                                            monitorTargetIp = ip
+                                                            trafficEntries = networkManager.getTrafficEntries(ip)
+                                                        }
+                                                    )
+                                                }
                                             }
                                         }
                                     }
 
                                     if (!isProtected) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
                                             if (isMitmActive) {
                                                 Button(
                                                     onClick = {
                                                         monitorTargetIp = ip
                                                         trafficEntries = networkManager.getTrafficEntries(ip)
                                                     },
+                                                    modifier = Modifier.weight(1f),
                                                     shape = RoundedCornerShape(10.dp),
                                                     colors = ButtonDefaults.buttonColors(
                                                         backgroundColor = emerald,
                                                         contentColor = Color(0xFF061A12)
                                                     ),
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                                                     elevation = ButtonDefaults.elevation(0.dp)
                                                 ) {
-                                                    Text("Panel", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                    Text("Panel", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                                 }
                                             }
 
@@ -605,15 +626,16 @@ fun NetManagerApp() {
                                                         }
                                                     }
                                                 },
+                                                modifier = Modifier.weight(1f),
                                                 shape = RoundedCornerShape(10.dp),
                                                 colors = ButtonDefaults.buttonColors(
                                                     backgroundColor = if (isMitmActive) goldIcon else emeraldDark,
                                                     contentColor = if (isMitmActive) Color.Black else Color.White
                                                 ),
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                                                 elevation = ButtonDefaults.elevation(0.dp)
                                             ) {
-                                                Text(if (isMitmActive) "Durdur" else "MITM", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                Text(if (isMitmActive) "Durdur" else "MITM", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                             }
 
                                             Button(
@@ -644,15 +666,16 @@ fun NetManagerApp() {
                                                         }
                                                     }
                                                 },
+                                                modifier = Modifier.weight(1f),
                                                 shape = RoundedCornerShape(10.dp),
                                                 colors = ButtonDefaults.buttonColors(
                                                     backgroundColor = if (isBlocked) emerald else dangerRed,
                                                     contentColor = Color.White
                                                 ),
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                                                 elevation = ButtonDefaults.elevation(0.dp)
                                             ) {
-                                                Text(if (isBlocked) "Aç" else "Kes", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                Text(if (isBlocked) "Aç" else "Kes", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                             }
 
                                             Button(
@@ -669,13 +692,14 @@ fun NetManagerApp() {
                                                         }
                                                     }
                                                 },
+                                                modifier = Modifier.weight(1f),
                                                 shape = RoundedCornerShape(10.dp),
                                                 colors = ButtonDefaults.buttonColors(backgroundColor = cardBg, contentColor = goldIcon),
                                                 border = BorderStroke(1.dp, goldBorder),
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                                                 elevation = ButtonDefaults.elevation(0.dp)
                                             ) {
-                                                Text("Yüzey", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                Text("Yüzey", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                             }
                                         }
                                     }
