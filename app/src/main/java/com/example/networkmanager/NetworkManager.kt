@@ -13,6 +13,7 @@ data class NetworkDevice(
     val mac: String,
     val state: String = "",
     val hostName: String? = null,
+    val vendor: String? = null,
     val isSelf: Boolean = false,
     val isGateway: Boolean = false
 )
@@ -41,7 +42,7 @@ class NetworkManager {
         val entry = "[${timeFormat.format(Date())}] $message"
         synchronized(_logs) {
             _logs.add(0, entry)
-            if (_logs.size > 120) {
+            if (_logs.size > 160) {
                 _logs.removeAt(_logs.lastIndex)
             }
         }
@@ -62,6 +63,26 @@ class NetworkManager {
             "FAILED" -> "Başarısız"
             "INCOMPLETE" -> "Eksik"
             else -> if (rawState.isBlank()) "Bilinmiyor" else rawState
+        }
+    }
+
+    fun guessVendorFromMac(mac: String): String? {
+        val clean = mac.lowercase(Locale.ROOT).replace("-", ":").trim()
+        val parts = clean.split(":")
+        if (parts.size < 3) return null
+        val oui = "${parts[0]}:${parts[1]}:${parts[2]}"
+        return when (oui) {
+            "00:17:f2", "00:25:00", "28:cf:e9", "3c:15:c2", "a4:5e:60", "f0:18:98" -> "Apple"
+            "00:16:32", "00:21:19", "30:96:fb", "5c:f6:dc", "84:25:db", "d8:90:a9" -> "Samsung"
+            "04:cf:8c", "18:d2:76", "34:ce:00", "50:64:2b", "64:09:80", "7c:1d:d9" -> "Xiaomi"
+            "00:e0:fc", "20:0b:c7", "48:46:fb", "70:72:3c", "88:28:b3", "c8:d1:5e" -> "Huawei"
+            "94:65:2d", "c0:ee:fb", "d4:61:9d" -> "OnePlus"
+            "00:1b:21", "3c:97:0e", "68:5d:43", "8c:8d:28" -> "Intel"
+            "00:e0:4c", "48:5d:36", "52:54:00" -> "Realtek"
+            "14:cc:20", "50:c7:bf", "98:da:c4", "c0:25:e9" -> "TP-Link"
+            "04:d4:c4", "2c:56:dc", "74:d0:2b" -> "ASUS"
+            "00:50:56", "00:0c:29" -> "VMware"
+            else -> null
         }
     }
 
@@ -159,7 +180,6 @@ class NetworkManager {
     private fun resolveHostNamesMap(gatewayIp: String?): Map<String, String> {
         val map = mutableMapOf<String, String>()
 
-        // 1. Yerel dnsmasq / dhcp leases dosyaları varsa oku
         val leasePaths = listOf(
             "/data/misc/dhcp/dnsmasq.leases",
             "/var/lib/misc/dnsmasq.leases",
@@ -181,7 +201,6 @@ class NetworkManager {
             }
         }
 
-        // 2. /proc/net/ndisc_cache veya mdns/hosts benzeri kayıtlar
         val (hostsOk, hostsOut) = runRootCommand("cat /etc/hosts 2>/dev/null")
         if (hostsOk && hostsOut.isNotBlank()) {
             for (line in hostsOut.lines()) {
@@ -194,7 +213,6 @@ class NetworkManager {
             }
         }
 
-        // 3. Modem/Gateway üzerinden basit reverse DNS / nslookup / resolve denemesi (varsa)
         if (gatewayIp != null && isValidIp(gatewayIp)) {
             val (dnsOk, dnsOut) = runRootCommand("for ip in \$(awk '/^192\\.|^10\\.|^172\\./{print \$1}' /proc/net/arp 2>/dev/null); do h=\$(getent hosts \$ip 2>/dev/null | awk '{print \$2}'); [ -n \"\$h\" ] && echo \"\$ip|\$h\"; done")
             if (dnsOk && dnsOut.isNotBlank()) {
@@ -301,6 +319,7 @@ class NetworkManager {
                         mac = mac,
                         state = translateNeighborState(rawState),
                         hostName = resolvedName,
+                        vendor = guessVendorFromMac(mac),
                         isSelf = (ip == localIp),
                         isGateway = (ip == gatewayIp)
                     )
@@ -324,6 +343,10 @@ class NetworkManager {
     fun isMitmActive(targetIp: String): Boolean {
         val procs = activeSpoofProcesses[targetIp] ?: return false
         return procs.any { it.isAlive }
+    }
+
+    fun isMonitorActive(targetIp: String): Boolean {
+        return activeMonitorProcesses[targetIp]?.isAlive == true
     }
 
     fun startArpSpoof(
@@ -481,6 +504,33 @@ class NetworkManager {
         }
     }
 
+    fun exportSessionReport(targetIp: String): String {
+        val entries = getTrafficEntries(targetIp)
+        val totalReq = entries.sumOf { it.count }
+        val top = entries.groupBy { it.domain }
+            .mapValues { (_, list) -> list.sumOf { it.count } }
+            .entries.sortedByDescending { it.value }.take(10)
+
+        return buildString {
+            appendLine("# NetManager Oturum Raporu")
+            appendLine("Hedef IP: $targetIp")
+            appendLine("Tarih/Saat: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())}")
+            appendLine("MITM Aktif: ${if (isMitmActive(targetIp)) "Evet" else "Hayır"}")
+            appendLine("Monitör Aktif: ${if (isMonitorActive(targetIp)) "Evet" else "Hayır"}")
+            appendLine("Toplam İstek: $totalReq (Tekil Kayıt: ${entries.size})")
+            appendLine()
+            appendLine("## En Aktif Alan Adları")
+            top.forEach { (domain, count) ->
+                appendLine("- $domain (×$count)")
+            }
+            appendLine()
+            appendLine("## Son Kayıtlar")
+            entries.take(30).forEach { e ->
+                appendLine("[${e.time}] ${e.type} ${e.domain} (×${e.count})")
+            }
+        }
+    }
+
     fun startTrafficMonitor(
         context: Context,
         targetIp: String,
@@ -503,7 +553,6 @@ class NetworkManager {
         stopTrafficMonitor(targetIp)
 
         return try {
-            // stdbuf/unbuffer yoksa su -c ile doğrudan çalıştırıyoruz
             val cmd = "$monitorLibPath $interfaceName $targetIp"
             val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
 
@@ -555,7 +604,7 @@ class NetworkManager {
                                         )
                                     )
                                 }
-                                if (_trafficEntries.size > 300) {
+                                if (_trafficEntries.size > 400) {
                                     _trafficEntries.removeAt(_trafficEntries.lastIndex)
                                 }
                             }
