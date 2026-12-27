@@ -16,9 +16,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.runtime.Composable
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,20 +39,38 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+private fun isCdnOrInfraDomain(domain: String): Boolean {
+    val d = domain.lowercase()
+    val markers = listOf(
+        "byteglb", "akamaiedge", "akamaihd", "googlevideo", "fbcdn",
+        "cdninstagram", "tiktokcdn", "twimg", "cloudfront", "gstatic",
+        "googleapis", "nflxvideo", "scdn.co", "quic", "edgekey", "edgesuite"
+    )
+    return markers.any { d.contains(it) }
+}
+
 private fun detectServiceLabel(domain: String): String {
     val d = domain.lowercase()
     return when {
-        d.contains("youtube") || d.contains("youtu.be") || d.contains("googlevideo") || d.contains("ytimg") -> "YouTube"
-        d.contains("instagram") || d.contains("cdninstagram") -> "Instagram"
+        d.contains("googlevideo") -> "YouTube Video"
+        d.contains("youtube") || d.contains("youtu.be") || d.contains("ytimg") -> "YouTube"
+        d.contains("cdninstagram") -> "Instagram CDN"
+        d.contains("instagram") -> "Instagram"
         d.contains("whatsapp") || d.contains("wa.me") -> "WhatsApp"
-        d.contains("facebook") || d.contains("fbcdn") || d.contains("fb.com") -> "Facebook"
-        d.contains("tiktok") || d.contains("tiktokcdn") -> "TikTok"
+        d.contains("fbcdn") -> "Facebook CDN"
+        d.contains("facebook") || d.contains("fb.com") -> "Facebook"
+        d.contains("byteglb") || d.contains("tiktokcdn") -> "TikTok CDN"
+        d.contains("tiktok") -> "TikTok"
         d.contains("twitter") || d.contains("twimg") || d.contains("t.co") || d.endsWith(".x.com") || d == "x.com" -> "X"
-        d.contains("google") || d.contains("gstatic") || d.contains("googleapis") -> "Google"
-        d.contains("netflix") || d.contains("nflxvideo") -> "Netflix"
+        d.contains("akamaiedge") || d.contains("akamaihd") -> "Akamai CDN"
+        d.contains("cloudfront") -> "CloudFront CDN"
+        d.contains("gstatic") || d.contains("googleapis") -> "Google Altyapı"
+        d.contains("google") -> "Google"
+        d.contains("nflxvideo") -> "Netflix Video"
+        d.contains("netflix") -> "Netflix"
         d.contains("spotify") || d.contains("scdn.co") -> "Spotify"
         d.contains("telegram") || d.contains("t.me") -> "Telegram"
-        d.contains("amazon") || d.contains("cloudfront") -> "Amazon"
+        d.contains("amazon") -> "Amazon"
         d.contains("apple") || d.contains("icloud") -> "Apple"
         else -> {
             val parts = d.split(".").filter { it.isNotBlank() }
@@ -60,6 +81,20 @@ private fun detectServiceLabel(domain: String): String {
             }
             root.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
         }
+    }
+}
+
+private fun detectBehaviorRadar(entries: List<TrafficEntry>): String {
+    if (entries.isEmpty()) return "Radar: Beklemede"
+    val joined = entries.take(25).joinToString(" ") { it.domain.lowercase() }
+    return when {
+        joined.contains("googlevideo") || joined.contains("nflxvideo") || joined.contains("byteglb") ->
+            "Radar: Video / Akış Yoğunluğu"
+        joined.contains("instagram") || joined.contains("tiktok") || joined.contains("fbcdn") || joined.contains("twimg") ->
+            "Radar: Sosyal Medya Akışı"
+        joined.contains("whatsapp") || joined.contains("telegram") ->
+            "Radar: Mesajlaşma / Çağrı"
+        else -> "Radar: Genel Web / Altyapı"
     }
 }
 
@@ -90,11 +125,16 @@ fun MonitorDashboardScreen(
     targetIp: String,
     trafficEntries: List<TrafficEntry>,
     isDarkTheme: Boolean,
+    isMonitorAlive: Boolean = true,
     onRefresh: () -> Unit,
+    onShareReport: () -> Unit,
     onClear: () -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+
+    var searchQuery by remember { mutableStateOf("") }
+    var pendingChromeDomain by remember { mutableStateOf<String?>(null) }
 
     // Zümrüt Yeşili + Mat Altın Palet
     val bgColor = if (isDarkTheme) Color(0xFF0E1411) else Color(0xFFF4F7F5)
@@ -107,8 +147,20 @@ fun MonitorDashboardScreen(
     val emeraldDark = Color(0xFF0B6E4F)
     val gold = if (isDarkTheme) Color(0xFFD4AF37) else Color(0xFFC49B2A)
     val goldBorder = if (isDarkTheme) Color(0xFF8C7332) else Color(0xFFD1B36A)
+    val dangerRed = Color(0xFFEF4444)
 
-    // İstatistik Hesaplamaları (Sade Mod kaldırıldı; tüm kayıtlar dahil)
+    val q = searchQuery.trim().lowercase()
+    val filteredEntries = if (q.isEmpty()) {
+        trafficEntries
+    } else {
+        trafficEntries.filter {
+            it.domain.lowercase().contains(q) ||
+                it.type.lowercase().contains(q) ||
+                detectServiceLabel(it.domain).lowercase().contains(q)
+        }
+    }
+
+    // İstatistik Hesaplamaları
     val totalRequests = trafficEntries.sumOf { it.count }
     val dnsRequests = trafficEntries.filter { it.type == "DNS" }.sumOf { it.count }
     val sniRequests = trafficEntries.filter { it.type == "SNI" }.sumOf { it.count }
@@ -116,7 +168,7 @@ fun MonitorDashboardScreen(
     val dnsPercent = (dnsRequests * 100f / safeTotal)
     val sniPercent = (sniRequests * 100f / safeTotal)
 
-    // Son 20 saniyelik dalgalı aktivite verisi
+    // Son 20 saniyelik dalgalı aktivite verisi + Spike tespiti
     val nowMs = System.currentTimeMillis()
     val wavePoints = List(20) { idx ->
         val start = nowMs - (20 - idx) * 1000L
@@ -124,15 +176,26 @@ fun MonitorDashboardScreen(
         trafficEntries.filter { it.timestampMs in start..end }.size.toFloat()
     }
     val maxWave = (wavePoints.maxOrNull() ?: 1f).coerceAtLeast(1f)
+    val avgWave = wavePoints.average().toFloat().coerceAtLeast(0.1f)
+    val latestWave = wavePoints.lastOrNull() ?: 0f
+    val isSpike = latestWave >= avgWave * 3.5f && latestWave >= 3f
 
-    // En çok çağrılan ilk 4 site
-    val topDomains = trafficEntries
+    // En çok çağrılan ilk 4 site (arama varsa filtrelenmiş listeden)
+    val topDomains = filteredEntries
         .groupBy { it.domain }
         .mapValues { (_, list) -> list.sumOf { it.count } }
         .entries
         .sortedByDescending { it.value }
         .take(4)
     val maxDomainCount = (topDomains.firstOrNull()?.value ?: 1).coerceAtLeast(1)
+
+    fun requestOpenChrome(domain: String) {
+        if (isCdnOrInfraDomain(domain)) {
+            pendingChromeDomain = domain
+        } else {
+            openInChrome(context, domain)
+        }
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -145,7 +208,7 @@ fun MonitorDashboardScreen(
                 .navigationBarsPadding()
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
-            // Üst Bar (Geri + Yenile + Temizle)
+            // Üst Bar
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -165,7 +228,7 @@ fun MonitorDashboardScreen(
                                 modifier = Modifier
                                     .size(8.dp)
                                     .clip(CircleShape)
-                                    .background(emerald)
+                                    .background(if (isMonitorAlive) emerald else dangerRed)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
@@ -176,7 +239,7 @@ fun MonitorDashboardScreen(
                             )
                         }
                         Text(
-                            text = "Hedef: $targetIp • Canlı Akış",
+                            text = "Hedef: $targetIp • ${if (isMonitorAlive) "Canlı" else "Durdu"}",
                             color = subTextColor,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace
@@ -192,6 +255,13 @@ fun MonitorDashboardScreen(
                             tint = emerald
                         )
                     }
+                    IconButton(onClick = onShareReport) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = "Rapor Paylaş",
+                            tint = gold
+                        )
+                    }
                     IconButton(onClick = onClear) {
                         Icon(
                             imageVector = Icons.Default.Delete,
@@ -202,7 +272,38 @@ fun MonitorDashboardScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            // Davranış Radarı & Spike Şeridi
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = detectBehaviorRadar(trafficEntries),
+                    color = emeraldLight,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                if (isSpike) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = dangerRed.copy(alpha = 0.2f)
+                    ) {
+                        Text(
+                            text = "PATLAMA",
+                            color = dangerRed,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
 
             // 1. Kart: 3'lü Dairesel Gösterge
             Card(
@@ -215,7 +316,7 @@ fun MonitorDashboardScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 14.dp, horizontal = 8.dp),
+                        .padding(vertical = 12.dp, horizontal = 8.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -249,7 +350,7 @@ fun MonitorDashboardScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             // 2. Kart: Yumuşak Dalgalı Canlı Trafik Grafiği
             Card(
@@ -259,7 +360,7 @@ fun MonitorDashboardScreen(
                 border = BorderStroke(1.dp, goldBorder.copy(alpha = 0.6f)),
                 elevation = 0.dp
             ) {
-                Column(modifier = Modifier.padding(12.dp)) {
+                Column(modifier = Modifier.padding(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -278,7 +379,7 @@ fun MonitorDashboardScreen(
                             fontFamily = FontFamily.Monospace
                         )
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     WaveAreaChart(
                         points = wavePoints,
                         maxValue = maxWave,
@@ -288,14 +389,56 @@ fun MonitorDashboardScreen(
                         gridColor = subTextColor.copy(alpha = 0.15f),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(86.dp)
+                            .height(74.dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            // 3. Kart: En Çok Çağrılan Siteler (Platform Etiketli + Chrome'da Açılabilir)
+            // Arama Çubuğu
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                placeholder = {
+                    Text(
+                        text = "Alan adı veya servis ara (örn: youtube, dns)...",
+                        color = subTextColor,
+                        fontSize = 12.sp
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "Ara",
+                        tint = gold
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(
+                                imageVector = Icons.Default.Clear,
+                                contentDescription = "Aramayı Temizle",
+                                tint = subTextColor
+                            )
+                        }
+                    }
+                },
+                colors = TextFieldDefaults.outlinedTextFieldColors(
+                    textColor = textColor,
+                    backgroundColor = cardBg,
+                    focusedBorderColor = emerald,
+                    unfocusedBorderColor = goldBorder.copy(alpha = 0.6f)
+                )
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // 3. Kart: En Çok Çağrılan Siteler
             if (topDomains.isNotEmpty()) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -305,8 +448,8 @@ fun MonitorDashboardScreen(
                     elevation = 0.dp
                 ) {
                     Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -333,7 +476,7 @@ fun MonitorDashboardScreen(
                                 verticalArrangement = Arrangement.spacedBy(3.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { openInChrome(context, domain) }
+                                    .clickable { requestOpenChrome(domain) }
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -373,7 +516,7 @@ fun MonitorDashboardScreen(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(6.dp)
+                                        .height(5.dp)
                                         .clip(RoundedCornerShape(3.dp))
                                         .background(innerBg)
                                 ) {
@@ -389,27 +532,31 @@ fun MonitorDashboardScreen(
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
             }
 
             // Canlı Akış Başlığı
             Text(
-                text = "Canlı Akış (${trafficEntries.size})",
+                text = "Canlı Akış (${filteredEntries.size})",
                 color = textColor,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
             )
 
             // 4. Canlı Alan Adı Listesi
             Box(modifier = Modifier.weight(1f)) {
-                if (trafficEntries.isEmpty()) {
+                if (filteredEntries.isEmpty()) {
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Trafik bekleniyor... Hedef cihazda bir siteye girildiğinde veriler burada akacak.",
+                            text = if (trafficEntries.isEmpty()) {
+                                "Trafik bekleniyor... Hedef cihazda bir siteye girildiğinde veriler burada akacak."
+                            } else {
+                                "Arama kriterine uygun kayıt bulunamadı."
+                            },
                             color = subTextColor,
                             fontSize = 12.sp
                         )
@@ -419,7 +566,7 @@ fun MonitorDashboardScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(trafficEntries, key = { "${it.type}_${it.domain}" }) { item ->
+                        items(filteredEntries, key = { "${it.type}_${it.domain}" }) { item ->
                             val badgeColor = if (item.type == "DNS") gold else emerald
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
@@ -427,7 +574,7 @@ fun MonitorDashboardScreen(
                                 border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.35f)),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { openInChrome(context, item.domain) }
+                                    .clickable { requestOpenChrome(item.domain) }
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -489,6 +636,44 @@ fun MonitorDashboardScreen(
             }
         }
     }
+
+    // CDN / Altyapı Domaini İçin Chrome Onay Diyaloğu
+    if (pendingChromeDomain != null) {
+        val domain = pendingChromeDomain!!
+        AlertDialog(
+            onDismissRequest = { pendingChromeDomain = null },
+            backgroundColor = cardBg,
+            title = {
+                Text(
+                    text = "Altyapı / CDN Adresi",
+                    color = gold,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "$domain bir CDN veya arka plan altyapı adresi (${detectServiceLabel(domain)}). Google Chrome'da boş veya hata sayfası açılabilir. Yine de açılsın mı?",
+                    color = textColor,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingChromeDomain = null
+                        openInChrome(context, domain)
+                    }
+                ) {
+                    Text("Yine de Aç", color = emerald, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingChromeDomain = null }) {
+                    Text("İptal", color = subTextColor)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -503,7 +688,7 @@ private fun CircularStatRing(
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            modifier = Modifier.size(72.dp),
+            modifier = Modifier.size(68.dp),
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -532,11 +717,11 @@ private fun CircularStatRing(
             Text(
                 text = valueText,
                 color = textColor,
-                fontSize = 15.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Bold
             )
         }
-        Spacer(modifier = Modifier.height(5.dp))
+        Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = label,
             color = subTextColor,
