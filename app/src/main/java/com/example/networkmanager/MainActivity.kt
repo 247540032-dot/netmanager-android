@@ -3,6 +3,7 @@ package com.example.networkmanager
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -105,7 +106,11 @@ fun NetManagerApp() {
     }
 
     LaunchedEffect(Unit) {
-        val ok = withContext(Dispatchers.IO) { networkManager.checkRoot() }
+        val ok = withContext(Dispatchers.IO) {
+            val rootOk = networkManager.checkRoot()
+            networkManager.checkOrphanedNetworkState()
+            rootOk
+        }
         rootAvailable = ok
         logEntries = networkManager.logs
     }
@@ -440,7 +445,32 @@ fun NetManagerApp() {
                                     if (isMitmActive) emerald else goldBorder
                                 ),
                                 elevation = 0.dp,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = device.isGateway) {
+                                        val uri = Uri.parse("http://$ip")
+                                        try {
+                                            val chromeIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                                                setPackage("com.android.chrome")
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                            context.startActivity(chromeIntent)
+                                        } catch (_: Exception) {
+                                            try {
+                                                context.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, uri).apply {
+                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    }
+                                                )
+                                            } catch (_: Exception) {
+                                                Toast.makeText(
+                                                    context,
+                                                    "Modem arayüzü açılamadı: $ip",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
+                                    }
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -501,7 +531,7 @@ fun NetManagerApp() {
                                         )
                                         if (device.isGateway) {
                                             Text(
-                                                text = "◆ Modem (Gateway) • Korumalı",
+                                                text = "◆ Modem (Gateway) • Korumalı (Chrome'da açmak için dokun)",
                                                 fontSize = 11.sp,
                                                 color = goldIcon,
                                                 fontWeight = FontWeight.SemiBold
