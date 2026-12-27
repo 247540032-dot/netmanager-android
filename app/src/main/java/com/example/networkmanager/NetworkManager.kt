@@ -473,8 +473,7 @@ class NetworkManager {
             if (targetIp != null) {
                 activeSpoofProcesses.remove(targetIp)?.forEach { it.destroy() }
                 if (isValidIp(targetIp)) {
-                    val escapedIp = Regex.escape(targetIp)
-                    runRootCommand("""pkill -TERM -f "libarpspoof\.so.*(^|[[:space:]])$escapedIp([[:space:]]|$)" """)
+                    runRootCommand("pkill -TERM -f libarpspoof.so")
                 }
                 stopTrafficMonitor(targetIp)
                 addLog("ARP durduruldu: $targetIp")
@@ -485,7 +484,7 @@ class NetworkManager {
                 stopTrafficMonitor(null)
                 activeSpoofProcesses.values.flatten().forEach { it.destroy() }
                 activeSpoofProcesses.clear()
-                runRootCommand("""pkill -TERM -f libarpspoof\.so""")
+                runRootCommand("pkill -TERM -f libarpspoof.so")
                 disableIpForwarding()
                 addLog("Tüm ARP oturumları durduruldu.")
             }
@@ -668,13 +667,12 @@ class NetworkManager {
             if (targetIp != null) {
                 activeMonitorProcesses.remove(targetIp)?.destroy()
                 if (isValidIp(targetIp)) {
-                    val escapedIp = Regex.escape(targetIp)
-                    runRootCommand("""pkill -TERM -f "libtrafficmon\.so.*(^|[[:space:]])$escapedIp([[:space:]]|$)" """)
+                    runRootCommand("pkill -TERM -f libtrafficmon.so")
                 }
             } else {
                 activeMonitorProcesses.values.forEach { it.destroy() }
                 activeMonitorProcesses.clear()
-                runRootCommand("""pkill -TERM -f libtrafficmon\.so""")
+                runRootCommand("pkill -TERM -f libtrafficmon.so")
             }
         } catch (e: Exception) {
             addLog("stopTrafficMonitor hatası: ${e.message}")
@@ -720,15 +718,11 @@ class NetworkManager {
             if (ok && out.contains("OPEN")) {
                 var banner = ""
                 if (port == 80 || port == 8000 || port == 8080) {
-                    val (_, httpOut) = runRootCommand(
-                        """timeout 2 sh -c 'printf "HEAD / HTTP/1.0\r\nHost: $ip\r\n\r\n" >&3; head -n 5 <&3' 2>/dev/null"""
-                    )
+                    val (_, httpOut) = runRootCommand("timeout 2 sh -c 'printf \"HEAD / HTTP/1.0\\r\\nHost: $ip\\r\\n\\r\\n\" >&3; head -n 5 <&3' 2>/dev/null")
                     banner = httpOut.lines().firstOrNull { it.startsWith("Server:", ignoreCase = true) }
                         ?.substringAfter(":")?.trim() ?: ""
                 } else if (port == 554 || port == 8554) {
-                    val (_, rtspOut) = runRootCommand(
-                        """timeout 2 sh -c 'printf "OPTIONS rtsp://$ip:$port/ RTSP/1.0\r\nCSeq: 1\r\n\r\n" >&3; head -n 4 <&3' 2>/dev/null"""
-                    )
+                    val (_, rtspOut) = runRootCommand("timeout 2 sh -c 'printf \"OPTIONS rtsp://$ip:$port/ RTSP/1.0\\r\\nCSeq: 1\\r\\n\\r\\n\" >&3; head -n 4 <&3' 2>/dev/null")
                     banner = rtspOut.lines().firstOrNull { it.startsWith("Server:", ignoreCase = true) || it.startsWith("Public:", ignoreCase = true) }
                         ?.trim() ?: "RTSP yanıtı"
                 }
