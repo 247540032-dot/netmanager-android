@@ -350,8 +350,12 @@ class NetworkManager {
     }
 
     fun enableIpForwarding(): Boolean {
-        val (ok, _) = runRootCommand("echo 1 > /proc/sys/net/ipv4/ip_forward")
-        return ok
+        val (ok, out) = runRootCommand("echo 1 > /proc/sys/net/ipv4/ip_forward && cat /proc/sys/net/ipv4/ip_forward")
+        val enabled = ok && out.trim().endsWith("1")
+        if (!enabled) {
+            addLog("HATA: IP forwarding açılamadı (çıktı: ${out.trim()})")
+        }
+        return enabled
     }
 
     fun disableIpForwarding(): Boolean {
@@ -472,9 +476,6 @@ class NetworkManager {
         return try {
             if (targetIp != null) {
                 activeSpoofProcesses.remove(targetIp)?.forEach { it.destroy() }
-                if (isValidIp(targetIp)) {
-                    runRootCommand("pkill -TERM -f libarpspoof.so")
-                }
                 stopTrafficMonitor(targetIp)
                 addLog("ARP durduruldu: $targetIp")
                 if (activeSpoofProcesses.isEmpty()) {
