@@ -156,7 +156,7 @@ private fun SeismographTab(
         } else {
             Text("Cihaz: ${activeDevice.identity.label} (${activeDevice.mac})")
             DoublePoleSeismographCanvas(
-                frame = activeDevice.frame.copy(activeBurst = activeDevice.frame.activeBurst),
+                frame = activeDevice.frame,
                 nightMode = nightMode,
                 onWindowChange = onWindowChange
             )
