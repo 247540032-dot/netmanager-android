@@ -34,30 +34,108 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import com.example.networkmanager.core.BurstAndSeismographEngine
+import com.example.networkmanager.core.CaptureHonesty
+import com.example.networkmanager.core.CommandResult
+import com.example.networkmanager.core.DeviceIdentityResolver
+import com.example.networkmanager.core.MonitorSettings
+import com.example.networkmanager.core.NetworkManagerBridge
+import com.example.networkmanager.core.RollbackRegistry
+import com.example.networkmanager.core.SeismographConfig
+import com.example.networkmanager.core.SeismographFrame
+import com.example.networkmanager.core.SharedPrefsLabelStore
+import com.example.networkmanager.core.TrafficSample
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    private val networkManager = NetworkManager()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            NetManagerApp()
+            NetManagerApp(networkManager)
         }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        networkManager.stopArpSpoof(null)
     }
 }
 
 @Composable
-fun NetManagerApp() {
+fun NetManagerApp(networkManager: NetworkManager = remember { NetworkManager() }) {
     val context = LocalContext.current
-    val networkManager = remember { NetworkManager() }
     val prefs = remember { context.getSharedPreferences("netmanager_prefs", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
 
     var isDarkTheme by remember { mutableStateOf(prefs.getBoolean("dark_theme", true)) }
     var hideIpv6 by remember { mutableStateOf(prefs.getBoolean("hide_ipv6", true)) }
     var interfaceName by remember { mutableStateOf(prefs.getString("iface", "wlan0") ?: "wlan0") }
+    var seismographWindowSeconds by remember { mutableStateOf(20) }
+
+    val labelStore = remember {
+        SharedPrefsLabelStore(
+            readMap = {
+                prefs.all.filterKeys { it.startsWith("name_") }
+                    .mapKeys { it.key.removePrefix("name_").uppercase() }
+                    .mapValues { it.value.toString() }
+            },
+            writeEntry = { mac, label ->
+                val key = "name_${mac.uppercase()}"
+                if (label == null) prefs.edit().remove(key).apply()
+                else prefs.edit().putString(key, label).apply()
+            },
+            clearEntries = {
+                val editor = prefs.edit()
+                prefs.all.keys.filter { it.startsWith("name_") }.forEach { editor.remove(it) }
+                editor.apply()
+            }
+        )
+    }
+
+    val identityResolver = remember { DeviceIdentityResolver(labelStore) }
+    val burstEngine = remember {
+        BurstAndSeismographEngine(SeismographConfig(windowSeconds = seismographWindowSeconds))
+    }
+    val rollbackRegistry = remember {
+        RollbackRegistry { cmd ->
+            try {
+                val p = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+                val out = p.inputStream.bufferedReader().readText().trim()
+                val err = p.errorStream.bufferedReader().readText().trim()
+                val code = p.waitFor()
+                CommandResult(
+                    command = cmd,
+                    exitCode = code,
+                    verified = code == 0,
+                    detail = if (out.isNotEmpty()) out else err
+                )
+            } catch (e: Exception) {
+                CommandResult(
+                    command = cmd,
+                    exitCode = -1,
+                    verified = false,
+                    detail = e.message ?: "Bilinmeyen hata"
+                )
+            }
+        }
+    }
+    val bridge = remember {
+        NetworkManagerBridge(
+            identityResolver = identityResolver,
+            burstEngine = burstEngine,
+            rollbackRegistry = rollbackRegistry,
+            settings = MonitorSettings(
+                nightMode = isDarkTheme,
+                hideIpv6 = hideIpv6,
+                seismographWindowSeconds = seismographWindowSeconds
+            )
+        )
+    }
 
     var devices by remember { mutableStateOf<List<NetworkDevice>>(emptyList()) }
     var blockedIps by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -65,7 +143,7 @@ fun NetManagerApp() {
     var deviceNames by remember {
         mutableStateOf(
             prefs.all.filterKeys { it.startsWith("name_") }
-                .mapKeys { it.key.removePrefix("name_") }
+                .mapKeys { it.key.removePrefix("name_").uppercase() }
                 .mapValues { it.value.toString() }
         )
     }
@@ -83,6 +161,8 @@ fun NetManagerApp() {
     var monitorTargetIp by remember { mutableStateOf<String?>(null) }
     var trafficEntries by remember { mutableStateOf<List<TrafficEntry>>(emptyList()) }
     var monitorAlive by remember { mutableStateOf(true) }
+    var seismographFrame by remember { mutableStateOf<SeismographFrame?>(null) }
+    var lastSampleSignature by remember { mutableStateOf("") }
     var surfaceTargetDevice by remember { mutableStateOf<NetworkDevice?>(null) }
     var surfaceScanResult by remember { mutableStateOf<SurfaceScanResult?>(null) }
     var isSurfaceScanning by remember { mutableStateOf(false) }
@@ -122,16 +202,61 @@ fun NetManagerApp() {
         }
     }
 
-    LaunchedEffect(monitorTargetIp) {
+    LaunchedEffect(isDarkTheme, hideIpv6, seismographWindowSeconds) {
+        bridge.updateSettings(
+            bridge.currentSettings().copy(
+                nightMode = isDarkTheme,
+                hideIpv6 = hideIpv6,
+                seismographWindowSeconds = seismographWindowSeconds
+            )
+        )
+    }
+
+    LaunchedEffect(monitorTargetIp, seismographWindowSeconds) {
+        lastSampleSignature = ""
         while (monitorTargetIp != null) {
             val target = monitorTargetIp!!
-            val (entries, alive) = withContext(Dispatchers.IO) {
+            val targetMac = devices.firstOrNull { it.ip == target }?.mac?.uppercase() ?: target
+            val (entries, alive, frame) = withContext(Dispatchers.IO) {
                 val e = networkManager.getTrafficEntries(target)
                 val a = networkManager.isMonitorActive(target)
-                Pair(e, a)
+                val nowMs = System.currentTimeMillis()
+                val dnsSum = e.filter { it.type.equals("DNS", ignoreCase = true) }.sumOf { it.count }
+                val sniSum = e.filter {
+                    it.type.equals("SNI", ignoreCase = true) ||
+                        it.type.equals("HTTPS", ignoreCase = true) ||
+                        it.type.equals("TLS", ignoreCase = true)
+                }.sumOf { it.count }
+                val sig = "$dnsSum:$sniSum:${e.size}"
+                if (sig != lastSampleSignature) {
+                    lastSampleSignature = sig
+                    val recentDns = e.filter {
+                        it.type.equals("DNS", ignoreCase = true) && (nowMs - it.timestampMs <= 3000L)
+                    }.sumOf { it.count.coerceAtLeast(1) }
+                    val recentSni = e.filter {
+                        (it.type.equals("SNI", ignoreCase = true) ||
+                            it.type.equals("HTTPS", ignoreCase = true) ||
+                            it.type.equals("TLS", ignoreCase = true)) &&
+                            (nowMs - it.timestampMs <= 3000L)
+                    }.sumOf { it.count.coerceAtLeast(1) }
+                    if (recentDns > 0 || recentSni > 0) {
+                        bridge.ingestTrafficSample(
+                            mac = targetMac,
+                            sample = TrafficSample(
+                                timestampMs = nowMs,
+                                dnsEvents = recentDns,
+                                sniOrConnEvents = recentSni,
+                                captureHonesty = CaptureHonesty.CAPTURED
+                            )
+                        )
+                    }
+                }
+                val f = bridge.buildSeismograph(targetMac, nowMs)
+                Triple(e, a, f)
             }
             trafficEntries = entries
             monitorAlive = alive
+            seismographFrame = frame
             delay(350)
         }
     }
@@ -428,10 +553,11 @@ fun NetManagerApp() {
                         items(displayedDevices, key = { it.ip }) { device ->
                             val ip = device.ip
                             val mac = device.mac
+                            val macKey = mac.uppercase()
                             val isBlocked = blockedIps.contains(ip)
                             val isMitmActive = activeMitmIps.contains(ip)
                             val isProtected = device.isSelf || device.isGateway
-                            val customName = deviceNames[mac]
+                            val customName = deviceNames[macKey]
 
                             Card(
                                 shape = RoundedCornerShape(16.dp),
@@ -516,7 +642,7 @@ fun NetManagerApp() {
                                                     modifier = Modifier
                                                         .size(16.dp)
                                                         .clickable {
-                                                            editingMac = mac
+                                                            editingMac = macKey
                                                             editingNameInput = customName ?: ""
                                                         }
                                                 )
@@ -717,10 +843,12 @@ fun NetManagerApp() {
                     scope.launch(Dispatchers.IO) {
                         blockedIps.forEach { networkManager.unblockDevice(it) }
                         networkManager.stopArpSpoof(null)
+                        bridge.rollbackAllSafe()
                         withContext(Dispatchers.Main) {
                             blockedIps = emptySet()
                             activeMitmIps = emptySet()
                             monitorTargetIp = null
+                            seismographFrame = null
                             refreshLogs()
                             Toast.makeText(context, "Tüm engeller sıfırlandı.", Toast.LENGTH_SHORT).show()
                         }
@@ -749,6 +877,9 @@ fun NetManagerApp() {
             trafficEntries = trafficEntries,
             isDarkTheme = isDarkTheme,
             isMonitorAlive = monitorAlive,
+            seismographFrame = seismographFrame,
+            windowSeconds = seismographWindowSeconds,
+            onWindowChange = { seismographWindowSeconds = it },
             onRefresh = {
                 scope.launch(Dispatchers.IO) {
                     val fresh = networkManager.getTrafficEntries(target)
@@ -851,10 +982,10 @@ fun NetManagerApp() {
                 TextButton(onClick = {
                     val trimmed = editingNameInput.trim()
                     if (trimmed.isEmpty()) {
-                        prefs.edit().remove("name_$targetMac").apply()
+                        labelStore.remove(targetMac)
                         deviceNames = deviceNames - targetMac
                     } else {
-                        prefs.edit().putString("name_$targetMac", trimmed).apply()
+                        labelStore.saveManual(targetMac, trimmed)
                         deviceNames = deviceNames + (targetMac to trimmed)
                     }
                     editingMac = null

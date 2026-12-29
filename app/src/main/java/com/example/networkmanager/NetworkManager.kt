@@ -4,6 +4,8 @@ import android.content.Context
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -123,13 +125,15 @@ class NetworkManager {
             BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
                 var line: String?
                 while (reader.readLine().also { line = it } != null) {
-                    stdout.append(line).append("\n")
+                    stdout.append(line).append("
+")
                 }
             }
             BufferedReader(InputStreamReader(process.errorStream)).use { reader ->
                 var line: String?
                 while (reader.readLine().also { line = it } != null) {
-                    stderr.append(line).append("\n")
+                    stderr.append(line).append("
+")
                 }
             }
 
@@ -137,7 +141,8 @@ class NetworkManager {
             val outText = stdout.toString().trim()
             val errText = stderr.toString().trim()
             val combined = when {
-                outText.isNotEmpty() && errText.isNotEmpty() -> "$outText\n$errText"
+                outText.isNotEmpty() && errText.isNotEmpty() -> "$outText
+$errText"
                 outText.isNotEmpty() -> outText
                 else -> errText
             }
@@ -182,7 +187,7 @@ class NetworkManager {
             if (!success || output.isBlank()) continue
             for (line in output.lines()) {
                 val trimmed = line.trim()
-                val match = Regex("""\bvia\s+(\d+\.\d+\.\d+\.\d+)\b""").find(trimmed)
+                val match = Regex("""via\s+(\d+\.\d+\.\d+\.\d+)""").find(trimmed)
                 if (match != null) {
                     val ip = match.groupValues[1]
                     if (isValidIp(ip)) {
@@ -196,7 +201,7 @@ class NetworkManager {
         return null
     }
 
-    private fun resolveHostNamesMap(gatewayIp: String?): Map<String, String> {
+    private fun resolveHostNamesMap(): Map<String, String> {
         val map = mutableMapOf<String, String>()
 
         val leasePaths = listOf(
@@ -228,21 +233,6 @@ class NetworkManager {
                 val parts = clean.split(Regex("""\s+"""))
                 if (parts.size >= 2 && isValidIp(parts[0]) && parts[1] != "localhost") {
                     map.putIfAbsent(parts[0], parts[1])
-                }
-            }
-        }
-
-        if (gatewayIp != null && isValidIp(gatewayIp)) {
-            val (dnsOk, dnsOut) = runRootCommand("cat /proc/net/arp 2>/dev/null")
-            if (dnsOk && dnsOut.isNotBlank()) {
-                for (line in dnsOut.lines()) {
-                    val parts = line.trim().split("|")
-                    if (parts.size == 2 && isValidIp(parts[0]) && parts[1].isNotBlank()) {
-                        val candidate = parts[1].removeSuffix(".local").removeSuffix(".lan")
-                        if (candidate != parts[0]) {
-                            map.putIfAbsent(parts[0], candidate)
-                        }
-                    }
                 }
             }
         }
@@ -291,7 +281,7 @@ class NetworkManager {
         val gatewayIp = findGatewayIpAddress(interfaceName)
 
         performPingSweep(localIp, gatewayIp)
-        val hostNames = resolveHostNamesMap(gatewayIp)
+        val hostNames = resolveHostNamesMap()
 
         val cmd = if (isValidInterface(interfaceName)) {
             "ip neigh show dev $interfaceName"
@@ -668,7 +658,7 @@ class NetworkManager {
             if (targetIp != null) {
                 activeMonitorProcesses.remove(targetIp)?.destroy()
                 if (isValidIp(targetIp)) {
-                    runRootCommand("pkill -TERM -f libtrafficmon.so")
+                    runRootCommand("pkill -TERM -f "libtrafficmon.so.*$targetIp"")
                 }
             } else {
                 activeMonitorProcesses.values.forEach { it.destroy() }
@@ -711,31 +701,50 @@ class NetworkManager {
         )
 
         val findings = mutableListOf<PortFinding>()
-        val safeTimeout = timeoutSec.coerceIn(1, 3)
+        val timeoutMs = timeoutSec.coerceIn(1, 3) * 1000
 
         for ((port, label) in probePorts) {
-            val probeCmd = "timeout $safeTimeout sh -c 'exec 3<>/dev/tcp/$ip/$port 2>/dev/null && echo OPEN' 2>/dev/null"
-            val (ok, out) = runRootCommand(probeCmd)
-            if (ok && out.contains("OPEN")) {
-                var banner = ""
-                if (port == 80 || port == 8000 || port == 8080) {
-                    val (_, httpOut) = runRootCommand("timeout 2 sh -c 'printf \"HEAD / HTTP/1.0\\r\\nHost: $ip\\r\\n\\r\\n\" >&3; head -n 5 <&3' 2>/dev/null")
-                    banner = httpOut.lines().firstOrNull { it.startsWith("Server:", ignoreCase = true) }
-                        ?.substringAfter(":")?.trim() ?: ""
-                } else if (port == 554 || port == 8554) {
-                    val (_, rtspOut) = runRootCommand("timeout 2 sh -c 'printf \"OPTIONS rtsp://$ip:$port/ RTSP/1.0\\r\\nCSeq: 1\\r\\n\\r\\n\" >&3; head -n 4 <&3' 2>/dev/null")
-                    banner = rtspOut.lines().firstOrNull { it.startsWith("Server:", ignoreCase = true) || it.startsWith("Public:", ignoreCase = true) }
-                        ?.trim() ?: "RTSP yanıtı"
-                }
+            try {
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress(ip, port), timeoutMs)
+                    socket.soTimeout = timeoutMs
 
-                findings.add(
-                    PortFinding(
-                        port = port,
-                        service = label,
-                        banner = banner,
-                        isCameraStream = (port == 554 || port == 8554)
+                    var banner = ""
+                    if (port == 80 || port == 8000 || port == 8080) {
+                        val req = "HEAD / HTTP/1.0
+Host: $ip
+
+"
+                        socket.getOutputStream().write(req.toByteArray(Charsets.US_ASCII))
+                        socket.getOutputStream().flush()
+                        val resp = socket.getInputStream().bufferedReader().readLines().take(6)
+                        banner = resp.firstOrNull { it.startsWith("Server:", ignoreCase = true) }
+                            ?.substringAfter(":")?.trim() ?: ""
+                    } else if (port == 554 || port == 8554) {
+                        val req = "OPTIONS rtsp://$ip:$port/ RTSP/1.0
+CSeq: 1
+
+"
+                        socket.getOutputStream().write(req.toByteArray(Charsets.US_ASCII))
+                        socket.getOutputStream().flush()
+                        val resp = socket.getInputStream().bufferedReader().readLines().take(5)
+                        banner = resp.firstOrNull {
+                            it.startsWith("Server:", ignoreCase = true) ||
+                                it.startsWith("Public:", ignoreCase = true)
+                        }?.trim() ?: "RTSP yanıtı"
+                    }
+
+                    findings.add(
+                        PortFinding(
+                            port = port,
+                            service = label,
+                            banner = banner,
+                            isCameraStream = (port == 554 || port == 8554)
+                        )
                     )
-                )
+                }
+            } catch (_: Exception) {
+                // Port kapalı veya zaman aşımı
             }
         }
 
