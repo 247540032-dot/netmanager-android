@@ -86,6 +86,11 @@ class BurstAndSeismographEngine(
     }
 
     @Synchronized
+    fun resetCounters() {
+        devices.clear()
+    }
+
+    @Synchronized
     fun recordSample(mac: String, sample: TrafficSample): BurstEvent? {
         val key = normalize(mac)
         val state = devices.getOrPut(key) { DeviceState() }
