@@ -1010,12 +1010,27 @@ fun NetManagerApp(networkManager: NetworkManager = remember { NetworkManager() }
                 }
             },
             text = {
-                Box(modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 320.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp)
+                        .heightIn(min = 120.dp, max = 320.dp)
+                ) {
                     if (isSurfaceScanning) {
-                        Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 20.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
                             CircularProgressIndicator(color = emerald)
-                            Spacer(Modifier.height(10.dp))
-                            Text("Port, banner ve RTSP taranıyor...", color = subTextColor, fontSize = 13.sp)
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                "Port, banner ve RTSP taranıyor...",
+                                color = subTextColor,
+                                fontSize = 13.sp
+                            )
                         }
                     } else if (res == null || res.findings.isEmpty()) {
                         Text("Açık servis veya kamera portu bulunamadı.", color = subTextColor, fontSize = 13.sp)

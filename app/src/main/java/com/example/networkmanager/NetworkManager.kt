@@ -706,23 +706,41 @@ class NetworkManager {
                     socket.connect(InetSocketAddress(ip, port), timeoutMs)
                     socket.soTimeout = timeoutMs
 
+                    // Port açık! Banner okuma hatası / timeout portu listeden düşürmemeli.
                     var banner = ""
-                    if (port == 80 || port == 8000 || port == 8080) {
-                        val req = "HEAD / HTTP/1.0\r\nHost: $ip\r\n\r\n"
-                        socket.getOutputStream().write(req.toByteArray(Charsets.US_ASCII))
-                        socket.getOutputStream().flush()
-                        val resp = socket.getInputStream().bufferedReader().readLines().take(6)
-                        banner = resp.firstOrNull { it.startsWith("Server:", ignoreCase = true) }
-                            ?.substringAfter(":")?.trim() ?: ""
-                    } else if (port == 554 || port == 8554) {
-                        val req = "OPTIONS rtsp://$ip:$port/ RTSP/1.0\r\nCSeq: 1\r\n\r\n"
-                        socket.getOutputStream().write(req.toByteArray(Charsets.US_ASCII))
-                        socket.getOutputStream().flush()
-                        val resp = socket.getInputStream().bufferedReader().readLines().take(5)
-                        banner = resp.firstOrNull {
-                            it.startsWith("Server:", ignoreCase = true) ||
-                                it.startsWith("Public:", ignoreCase = true)
-                        }?.trim() ?: "RTSP yanıtı"
+                    try {
+                        if (port == 80 || port == 8000 || port == 8080) {
+                            val req = "HEAD / HTTP/1.0\r\nHost: $ip\r\nConnection: close\r\n\r\n"
+                            socket.getOutputStream().write(req.toByteArray(Charsets.US_ASCII))
+                            socket.getOutputStream().flush()
+                            val reader = socket.getInputStream().bufferedReader()
+                            for (i in 0 until 6) {
+                                val line = reader.readLine() ?: break
+                                if (line.isBlank()) break
+                                if (line.startsWith("Server:", ignoreCase = true)) {
+                                    banner = line.substringAfter(":").trim()
+                                    break
+                                }
+                            }
+                        } else if (port == 554 || port == 8554) {
+                            val req = "OPTIONS rtsp://$ip:$port/ RTSP/1.0\r\nCSeq: 1\r\n\r\n"
+                            socket.getOutputStream().write(req.toByteArray(Charsets.US_ASCII))
+                            socket.getOutputStream().flush()
+                            val reader = socket.getInputStream().bufferedReader()
+                            for (i in 0 until 5) {
+                                val line = reader.readLine() ?: break
+                                if (line.isBlank()) break
+                                if (line.startsWith("Server:", ignoreCase = true) ||
+                                    line.startsWith("Public:", ignoreCase = true)
+                                ) {
+                                    banner = line.trim()
+                                    break
+                                }
+                            }
+                            if (banner.isBlank()) banner = "RTSP yanıtı"
+                        }
+                    } catch (_: Exception) {
+                        // Banner okunamasa da port açık olduğu için findings listesine eklenecek
                     }
 
                     findings.add(
@@ -735,7 +753,7 @@ class NetworkManager {
                     )
                 }
             } catch (_: Exception) {
-                // Port kapalı veya zaman aşımı
+                // Port kapalı veya bağlantı zaman aşımı
             }
         }
 
