@@ -254,8 +254,10 @@ fun MonitorDashboardScreen(
             Spacer(modifier = Modifier.height(12.dp))
 
             // Çift Kutuplu Sismograf (DNS ↑ / SNI ↓) + Patlama (Burst) Uyarısı
+            // core.SeismographFrame alan adlarına bağımlı kalmadan reflection ile güvenli okuma + canlı trafficEntries fallback
             BipolarSeismographCard(
                 frame = seismographFrame,
+                trafficEntries = trafficEntries,
                 windowSeconds = windowSeconds,
                 onWindowChange = onWindowChange,
                 cardBg = cardBg,
@@ -529,9 +531,111 @@ private fun MetricMiniCard(
     }
 }
 
+private data class SeismoBar(
+    val dnsUp: Float,
+    val sniDown: Float,
+    val isBurst: Boolean
+)
+
+private fun readPropAny(target: Any?, vararg names: String): Any? {
+    if (target == null) return null
+    val cls = target.javaClass
+    for (name in names) {
+        val getterName = "get" + name.replaceFirstChar { it.uppercaseChar() }
+        try {
+            val m = cls.getMethod(getterName)
+            return m.invoke(target)
+        } catch (_: Exception) {
+        }
+        try {
+            val m = cls.getMethod(name)
+            return m.invoke(target)
+        } catch (_: Exception) {
+        }
+        try {
+            val f = cls.getDeclaredField(name)
+            f.isAccessible = true
+            return f.get(target)
+        } catch (_: Exception) {
+        }
+    }
+    return null
+}
+
+private fun readFloat(target: Any?, vararg names: String): Float? {
+    val v = readPropAny(target, *names) ?: return null
+    return when (v) {
+        is Number -> v.toFloat()
+        is String -> v.toFloatOrNull()
+        else -> null
+    }
+}
+
+private fun readBool(target: Any?, vararg names: String): Boolean? {
+    val v = readPropAny(target, *names) ?: return null
+    return when (v) {
+        is Boolean -> v
+        is String -> v.equals("true", ignoreCase = true)
+        else -> null
+    }
+}
+
+private fun readString(target: Any?, vararg names: String): String? {
+    val v = readPropAny(target, *names) ?: return null
+    return v.toString().takeIf { it.isNotBlank() }
+}
+
+private fun extractSeismoBars(
+    frame: SeismographFrame?,
+    trafficEntries: List<TrafficEntry>,
+    windowSeconds: Int
+): List<SeismoBar> {
+    val rawPoints = readPropAny(frame, "points", "samples", "buckets") as? List<*>
+    if (!rawPoints.isNullOrEmpty()) {
+        return rawPoints.filterNotNull().map { pt ->
+            val dns = readFloat(pt, "dnsUp", "dns", "dnsCount", "dnsEvents", "up") ?: 0f
+            val sni = readFloat(pt, "sniDown", "sni", "sniCount", "sniOrConnEvents", "tls", "down") ?: 0f
+            val burst = readBool(pt, "isBurst", "burst", "isAnomaly", "alert") ?: false
+            SeismoBar(dnsUp = dns, sniDown = sni, isBurst = burst)
+        }
+    }
+
+    // Fallback: doğrudan trafficEntries üzerinden zaman penceresi grafiği üret
+    val nowMs = System.currentTimeMillis()
+    val bucketCount = 20
+    val windowMs = windowSeconds.coerceIn(10, 60) * 1000L
+    val bucketMs = (windowMs / bucketCount).coerceAtLeast(250L)
+
+    val dnsBuckets = FloatArray(bucketCount)
+    val sniBuckets = FloatArray(bucketCount)
+
+    trafficEntries.forEach { e ->
+        val age = nowMs - e.timestampMs
+        if (age in 0..windowMs) {
+            val idx = ((windowMs - age) / bucketMs).toInt().coerceIn(0, bucketCount - 1)
+            if (e.type.equals("DNS", ignoreCase = true)) {
+                dnsBuckets[idx] += e.count.coerceAtLeast(1).toFloat()
+            } else {
+                sniBuckets[idx] += e.count.coerceAtLeast(1).toFloat()
+            }
+        }
+    }
+
+    val totals = FloatArray(bucketCount) { i -> dnsBuckets[i] + sniBuckets[i] }
+    val avg = totals.average().toFloat().coerceAtLeast(0.5f)
+    return List(bucketCount) { i ->
+        SeismoBar(
+            dnsUp = dnsBuckets[i],
+            sniDown = sniBuckets[i],
+            isBurst = totals[i] >= avg * 2.5f && totals[i] >= 3f
+        )
+    }
+}
+
 @Composable
 private fun BipolarSeismographCard(
     frame: SeismographFrame?,
+    trafficEntries: List<TrafficEntry>,
     windowSeconds: Int,
     onWindowChange: ((Int) -> Unit)?,
     cardBg: Color,
@@ -544,8 +648,20 @@ private fun BipolarSeismographCard(
     dangerRed: Color,
     isDarkTheme: Boolean
 ) {
-    val activeBurst = frame?.activeBurst
-    val cardBorderColor = if (activeBurst != null) dangerRed else goldBorder
+    val activeBurstObj = readPropAny(frame, "activeBurst", "burstAlert", "burst")
+    val bars = remember(frame, trafficEntries, windowSeconds) {
+        extractSeismoBars(frame, trafficEntries, windowSeconds)
+    }
+
+    val hasBurst = activeBurstObj != null || bars.any { it.isBurst }
+    val burstSeverity = readString(activeBurstObj, "severity", "level") ?: "Yüksek"
+    val burstRatio = readFloat(activeBurstObj, "ratioToBaseline", "ratio", "multiplier")
+    val burstMessage = readString(activeBurstObj, "message", "summary", "reason")
+        ?: "Anormal trafik artışı tespit edildi."
+    val baselinePerSec = readFloat(frame, "baselinePerSecond", "baselineRate", "baseline")
+        ?: (bars.sumOf { (abs(it.dnsUp) + abs(it.sniDown)).toDouble() }.toFloat() / windowSeconds.coerceAtLeast(1))
+
+    val cardBorderColor = if (hasBurst) dangerRed else goldBorder
 
     Card(
         shape = RoundedCornerShape(14.dp),
@@ -573,14 +689,19 @@ private fun BipolarSeismographCard(
                         color = textColor
                     )
                     Text(
-                        text = if (activeBurst != null) {
-                            "PATLAMA • ${activeBurst.severity} (${String.format(Locale.ROOT, "%.1f", activeBurst.ratioToBaseline)}× bazal)"
+                        text = if (hasBurst) {
+                            val ratioText = if (burstRatio != null) {
+                                " (${String.format(Locale.ROOT, "%.1f", burstRatio)}× bazal)"
+                            } else {
+                                ""
+                            }
+                            "PATLAMA • $burstSeverity$ratioText"
                         } else {
-                            "Bazal: ${String.format(Locale.ROOT, "%.1f", frame?.baselinePerSecond ?: 0.0)} istek/sn • Pencere: ${windowSeconds}sn"
+                            "Bazal: ${String.format(Locale.ROOT, "%.1f", baselinePerSec)} istek/sn • Pencere: ${windowSeconds}sn"
                         },
                         fontSize = 11.sp,
-                        color = if (activeBurst != null) dangerRed else subTextColor,
-                        fontWeight = if (activeBurst != null) FontWeight.Bold else FontWeight.Normal
+                        color = if (hasBurst) dangerRed else subTextColor,
+                        fontWeight = if (hasBurst) FontWeight.Bold else FontWeight.Normal
                     )
                 }
 
@@ -609,7 +730,7 @@ private fun BipolarSeismographCard(
                 }
             }
 
-            if (activeBurst != null) {
+            if (hasBurst) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = dangerRed.copy(alpha = if (isDarkTheme) 0.18f else 0.12f),
@@ -617,7 +738,7 @@ private fun BipolarSeismographCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "⚠ ${activeBurst.message}",
+                        text = "⚠ $burstMessage",
                         fontSize = 11.sp,
                         color = dangerRed,
                         fontWeight = FontWeight.SemiBold,
@@ -627,7 +748,6 @@ private fun BipolarSeismographCard(
             }
 
             // Çift kutuplu Canvas grafiği
-            val points = frame?.points.orEmpty()
             val gridColor = if (isDarkTheme) Color(0xFF24332C) else Color(0xFFDCE6E0)
 
             Box(
@@ -663,17 +783,17 @@ private fun BipolarSeismographCard(
                         strokeWidth = 1f
                     )
 
-                    if (points.isNotEmpty()) {
-                        val stepX = if (points.size > 1) w / (points.size - 1) else w
-                        val barWidth = (w / points.size.coerceAtLeast(10) * 0.55f).coerceIn(2f, 8f)
+                    if (bars.isNotEmpty()) {
+                        val stepX = if (bars.size > 1) w / (bars.size - 1) else w
+                        val barWidth = (w / bars.size.coerceAtLeast(10) * 0.55f).coerceIn(2f, 8f)
 
-                        val maxVal = points.maxOf { maxOf(abs(it.dnsUp), abs(it.sniDown)) }
+                        val maxVal = bars.maxOf { maxOf(abs(it.dnsUp), abs(it.sniDown)) }
                             .coerceAtLeast(1f)
 
                         val dnsPath = Path()
                         val sniPath = Path()
 
-                        points.forEachIndexed { idx, pt ->
+                        bars.forEachIndexed { idx, pt ->
                             val x = idx * stepX
                             val upRatio = (abs(pt.dnsUp) / maxVal).coerceIn(0f, 1f)
                             val downRatio = (abs(pt.sniDown) / maxVal).coerceIn(0f, 1f)
