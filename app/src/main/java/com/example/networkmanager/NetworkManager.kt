@@ -125,15 +125,13 @@ class NetworkManager {
             BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
                 var line: String?
                 while (reader.readLine().also { line = it } != null) {
-                    stdout.append(line).append("
-")
+                    stdout.append(line).append("\n")
                 }
             }
             BufferedReader(InputStreamReader(process.errorStream)).use { reader ->
                 var line: String?
                 while (reader.readLine().also { line = it } != null) {
-                    stderr.append(line).append("
-")
+                    stderr.append(line).append("\n")
                 }
             }
 
@@ -141,8 +139,7 @@ class NetworkManager {
             val outText = stdout.toString().trim()
             val errText = stderr.toString().trim()
             val combined = when {
-                outText.isNotEmpty() && errText.isNotEmpty() -> "$outText
-$errText"
+                outText.isNotEmpty() && errText.isNotEmpty() -> "$outText\n$errText"
                 outText.isNotEmpty() -> outText
                 else -> errText
             }
@@ -187,7 +184,7 @@ $errText"
             if (!success || output.isBlank()) continue
             for (line in output.lines()) {
                 val trimmed = line.trim()
-                val match = Regex("""via\s+(\d+\.\d+\.\d+\.\d+)""").find(trimmed)
+                val match = Regex("""\bvia\s+(\d+\.\d+\.\d+\.\d+)\b""").find(trimmed)
                 if (match != null) {
                     val ip = match.groupValues[1]
                     if (isValidIp(ip)) {
@@ -658,7 +655,7 @@ $errText"
             if (targetIp != null) {
                 activeMonitorProcesses.remove(targetIp)?.destroy()
                 if (isValidIp(targetIp)) {
-                    runRootCommand("pkill -TERM -f "libtrafficmon.so.*$targetIp"")
+                    runRootCommand("pkill -TERM -f \"libtrafficmon.so.*$targetIp\"")
                 }
             } else {
                 activeMonitorProcesses.values.forEach { it.destroy() }
@@ -711,20 +708,14 @@ $errText"
 
                     var banner = ""
                     if (port == 80 || port == 8000 || port == 8080) {
-                        val req = "HEAD / HTTP/1.0
-Host: $ip
-
-"
+                        val req = "HEAD / HTTP/1.0\r\nHost: $ip\r\n\r\n"
                         socket.getOutputStream().write(req.toByteArray(Charsets.US_ASCII))
                         socket.getOutputStream().flush()
                         val resp = socket.getInputStream().bufferedReader().readLines().take(6)
                         banner = resp.firstOrNull { it.startsWith("Server:", ignoreCase = true) }
                             ?.substringAfter(":")?.trim() ?: ""
                     } else if (port == 554 || port == 8554) {
-                        val req = "OPTIONS rtsp://$ip:$port/ RTSP/1.0
-CSeq: 1
-
-"
+                        val req = "OPTIONS rtsp://$ip:$port/ RTSP/1.0\r\nCSeq: 1\r\n\r\n"
                         socket.getOutputStream().write(req.toByteArray(Charsets.US_ASCII))
                         socket.getOutputStream().flush()
                         val resp = socket.getInputStream().bufferedReader().readLines().take(5)
