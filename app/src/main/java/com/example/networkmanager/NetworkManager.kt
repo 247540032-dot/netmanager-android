@@ -1,9 +1,13 @@
 package com.example.networkmanager
 
 import android.content.Context
+import android.net.wifi.WifiManager
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.text.SimpleDateFormat
@@ -16,8 +20,21 @@ data class NetworkDevice(
     val state: String = "",
     val hostName: String? = null,
     val vendor: String? = null,
+    val osGuess: String? = null,
+    val ttl: Int? = null,
     val isSelf: Boolean = false,
     val isGateway: Boolean = false
+)
+
+data class GatewayInfo(
+    val gatewayIp: String? = null,
+    val localIp: String? = null,
+    val ssid: String? = null,
+    val rssiDbm: Int? = null,
+    val linkSpeedMbps: Int? = null,
+    val gatewayPingMs: Int? = null,
+    val internetPingMs: Int? = null,
+    val dnsServers: String? = null
 )
 
 data class TrafficEntry(
@@ -99,16 +116,30 @@ class NetworkManager {
         if (parts.size < 3) return null
         val oui = "${parts[0]}:${parts[1]}:${parts[2]}"
         return when (oui) {
-            "00:17:f2", "00:25:00", "28:cf:e9", "3c:15:c2", "a4:5e:60", "f0:18:98" -> "Apple"
-            "00:16:32", "00:21:19", "30:96:fb", "5c:f6:dc", "84:25:db", "d8:90:a9" -> "Samsung"
-            "04:cf:8c", "18:d2:76", "34:ce:00", "50:64:2b", "64:09:80", "7c:1d:d9" -> "Xiaomi"
-            "00:e0:fc", "20:0b:c7", "48:46:fb", "70:72:3c", "88:28:b3", "c8:d1:5e" -> "Huawei"
-            "94:65:2d", "c0:ee:fb", "d4:61:9d" -> "OnePlus"
-            "00:1b:21", "3c:97:0e", "68:5d:43", "8c:8d:28" -> "Intel"
-            "00:e0:4c", "48:5d:36", "52:54:00" -> "Realtek"
-            "14:cc:20", "50:c7:bf", "98:da:c4", "c0:25:e9" -> "TP-Link"
-            "04:d4:c4", "2c:56:dc", "74:d0:2b" -> "ASUS"
-            "00:50:56", "00:0c:29" -> "VMware"
+            "00:17:f2", "00:25:00", "28:cf:e9", "3c:15:c2", "a4:5e:60", "f0:18:98", "dc:a9:04", "bc:92:6b", "f4:0f:24" -> "Apple"
+            "00:16:32", "00:21:19", "30:96:fb", "5c:f6:dc", "84:25:db", "d8:90:a9", "b4:3a:28", "c0:bd:d1", "e4:58:b8" -> "Samsung"
+            "04:cf:8c", "18:d2:76", "34:ce:00", "50:64:2b", "64:09:80", "7c:1d:d9", "28:6c:07", "78:11:dc", "f8:a4:5f" -> "Xiaomi"
+            "00:e0:fc", "20:0b:c7", "48:46:fb", "70:72:3c", "88:28:b3", "c8:d1:5e", "e0:24:7f", "f4:63:1f" -> "Huawei"
+            "94:65:2d", "c0:ee:fb", "d4:61:9d", "64:a2:f9", "a8:7e:ea" -> "OnePlus"
+            "00:1b:21", "3c:97:0e", "68:5d:43", "8c:8d:28", "a4:34:d9", "e8:6a:64" -> "Intel"
+            "00:e0:4c", "48:5d:36", "52:54:00", "10:7b:44" -> "Realtek"
+            "14:cc:20", "50:c7:bf", "98:da:c4", "c0:25:e9", "b0:4e:26", "ec:08:6b", "f4:f2:6d" -> "TP-Link"
+            "04:d4:c4", "2c:56:dc", "74:d0:2b", "ac:22:0b", "b0:6e:bf" -> "ASUS"
+            "00:50:56", "00:0c:29", "08:00:27" -> "Sanal Makine"
+            "b8:27:eb", "dc:a6:32", "e4:5f:01" -> "Raspberry Pi"
+            "18:b4:30", "f4:f5:d8", "44:07:0b" -> "Google"
+            "44:65:0d", "fc:65:de", "74:c2:46" -> "Amazon"
+            "00:1a:2b", "00:24:a5", "40:16:7e" -> "Ağ Cihazı"
+            else -> null
+        }
+    }
+
+    private fun guessOsFromTtl(ttl: Int?): String? {
+        if (ttl == null || ttl <= 0) return null
+        return when {
+            ttl <= 64 -> "Linux / Android"
+            ttl <= 128 -> "Windows"
+            ttl <= 255 -> "Router / Ağ Cihazı"
             else -> null
         }
     }
@@ -169,6 +200,96 @@ class NetworkManager {
         val isRoot = ok && out.contains("uid=0")
         addLog("Root kontrolü: ${if (isRoot) "Tamam ($out)" else "Başarısız ($out)"}")
         return isRoot
+    }
+
+    fun pingHostMs(ip: String): Int? {
+        if (!isValidIp(ip)) return null
+        val (ok, out) = runRootCommand("ping -c 1 -W 1 $ip 2>/dev/null")
+        if (!ok || out.isBlank()) return null
+        val match = Regex("""time[=<]\s*([\d.]+)\s*ms""").find(out)
+        return match?.groupValues?.get(1)?.toFloatOrNull()?.toInt()?.coerceAtLeast(1)
+    }
+
+    private fun getTtlForIp(ip: String): Int? {
+        if (!isValidIp(ip)) return null
+        val (ok, out) = runRootCommand("ping -c 1 -W 1 $ip 2>/dev/null")
+        if (!ok || out.isBlank()) return null
+        val match = Regex("""ttl=(\d+)""", RegexOption.IGNORE_CASE).find(out)
+        return match?.groupValues?.get(1)?.toIntOrNull()
+    }
+
+    fun getGatewayInfo(
+        context: Context,
+        interfaceName: String = "wlan0"
+    ): GatewayInfo {
+        val localIp = getLocalIpAddress(interfaceName)
+        val gatewayIp = findGatewayIpAddress(interfaceName)
+        val gwPing = gatewayIp?.let { pingHostMs(it) }
+        val netPing = pingHostMs("1.1.1.1")
+
+        var ssid: String? = null
+        var rssi: Int? = null
+        var speed: Int? = null
+        try {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            @Suppress("DEPRECATION")
+            val info = wm?.connectionInfo
+            if (info != null) {
+                val rawSsid = info.ssid?.trim('"')
+                if (!rawSsid.isNullOrBlank() && rawSsid != "<unknown ssid>") {
+                    ssid = rawSsid
+                }
+                if (info.rssi in -120..-1) rssi = info.rssi
+                if (info.linkSpeed > 0) speed = info.linkSpeed
+            }
+        } catch (_: Exception) {
+        }
+
+        val (_, dnsOut) = runRootCommand("getprop net.dns1 2>/dev/null")
+        val (_, dnsOut2) = runRootCommand("getprop net.dns2 2>/dev/null")
+        val dnsList = listOf(dnsOut.trim(), dnsOut2.trim())
+            .filter { it.isNotBlank() && isValidIp(it) }
+            .distinct()
+            .joinToString(", ")
+            .ifBlank { null }
+
+        return GatewayInfo(
+            gatewayIp = gatewayIp,
+            localIp = localIp,
+            ssid = ssid,
+            rssiDbm = rssi,
+            linkSpeedMbps = speed,
+            gatewayPingMs = gwPing,
+            internetPingMs = netPing,
+            dnsServers = dnsList
+        )
+    }
+
+    fun sendWakeOnLan(mac: String): Pair<Boolean, String> {
+        if (!isValidMac(mac)) {
+            return Pair(false, "Geçersiz MAC adresi: $mac")
+        }
+        return try {
+            val clean = mac.trim().split(":").map { it.toInt(16).toByte() }.toByteArray()
+            val packetBytes = ByteArray(6 + 16 * clean.size)
+            for (i in 0 until 6) packetBytes[i] = 0xFF.toByte()
+            for (i in 6 until packetBytes.size step clean.size) {
+                System.arraycopy(clean, 0, packetBytes, i, clean.size)
+            }
+            DatagramSocket().use { socket ->
+                socket.broadcast = true
+                val address = InetAddress.getByName("255.255.255.255")
+                val packet = DatagramPacket(packetBytes, packetBytes.size, address, 9)
+                socket.send(packet)
+            }
+            val msg = "Wake-on-LAN paketi gönderildi: $mac"
+            addLog(msg)
+            Pair(true, msg)
+        } catch (e: Exception) {
+            val msg = "WoL hatası: ${e.message}"
+            addLog("HATA: $msg")
+            Pair(false, msg)
+        }
     }
 
     fun getLocalIpAddress(interfaceName: String = "wlan0"): String? {
@@ -324,10 +445,17 @@ class NetworkManager {
             if (lladdrIndex != -1 && lladdrIndex + 1 < parts.size) {
                 val mac = parts[lladdrIndex + 1].lowercase(Locale.ROOT)
                 seenIps.add(ip)
+                val isGw = (ip == gatewayIp)
+                val isSelfDev = (ip == localIp)
                 val resolvedName = when {
-                    ip == gatewayIp -> "Modem (Ağ Geçidi)"
-                    ip == localIp -> "Bu Cihaz"
+                    isGw -> "Modem (Ağ Geçidi)"
+                    isSelfDev -> "Bu Cihaz"
                     else -> hostNames[ip]
+                }
+                val ttl = if (!isSelfDev) getTtlForIp(ip) else null
+                val osGuess = when {
+                    isGw -> "Router / Ağ Cihazı"
+                    else -> guessOsFromTtl(ttl)
                 }
                 devices.add(
                     NetworkDevice(
@@ -336,8 +464,10 @@ class NetworkManager {
                         state = translateNeighborState(rawState),
                         hostName = resolvedName,
                         vendor = guessVendorFromMac(mac),
-                        isSelf = (ip == localIp),
-                        isGateway = (ip == gatewayIp)
+                        osGuess = osGuess,
+                        ttl = ttl,
+                        isSelf = isSelfDev,
+                        isGateway = isGw
                     )
                 )
             }
@@ -524,10 +654,6 @@ class NetworkManager {
         return ok
     }
 
-    // ==========================
-    // YENİ: UYGULAMA / SERVİS BAZLI KESİCİ ("ÇİLEK")
-    // ==========================
-
     fun getBlockedApps(targetIp: String): Set<AppBlockProfile> {
         return synchronized(activeAppBlocks) {
             activeAppBlocks[targetIp]?.toSet() ?: emptySet()
@@ -587,10 +713,6 @@ class NetworkManager {
         addLog(msg)
         return Pair(true, msg)
     }
-
-    // ==========================
-    // YENİ: HIZ SINIRI / BANT GENİŞLİĞİ (tc)
-    // ==========================
 
     fun getBandwidthLimitKbps(targetIp: String): Int? {
         return synchronized(activeBandwidthLimitsKbps) {
@@ -692,6 +814,38 @@ class NetworkManager {
             appendLine("## Son Kayıtlar")
             entries.take(30).forEach { e ->
                 appendLine("[${e.time}] ${e.type} ${e.domain} (×${e.count})")
+            }
+        }
+    }
+
+    fun exportFullNetworkReport(
+        devices: List<NetworkDevice>,
+        surfaceResults: Map<String, SurfaceScanResult>,
+        gatewayInfo: GatewayInfo?
+    ): String {
+        return buildString {
+            appendLine("# NetManager Tüm Ağ Raporu")
+            appendLine("Tarih/Saat: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())}")
+            gatewayInfo?.let { gw ->
+                appendLine("Ağ Adı (SSID): ${gw.ssid ?: "Bilinmiyor"}")
+                appendLine("Ağ Geçidi: ${gw.gatewayIp ?: "-"} (Ping: ${gw.gatewayPingMs?.let { "${it}ms" } ?: "-"})")
+                appendLine("Dış Ping (1.1.1.1): ${gw.internetPingMs?.let { "${it}ms" } ?: "-"}")
+                appendLine("DNS: ${gw.dnsServers ?: "-"}")
+            }
+            appendLine("Toplam Cihaz: ${devices.size}")
+            appendLine()
+            devices.forEach { d ->
+                val res = surfaceResults[d.ip]
+                appendLine("## ${d.hostName ?: d.vendor ?: "Bilinmeyen Cihaz"} (${d.ip})")
+                appendLine("- MAC: ${d.mac}")
+                d.osGuess?.let { appendLine("- Tahmini OS: $it (TTL: ${d.ttl ?: "-"})") }
+                if (res != null) {
+                    appendLine("- Risk: ${res.riskLevel} • Sınıf: ${res.deviceClass} • Açık Port: ${res.findings.size}")
+                    res.findings.forEach { f ->
+                        appendLine("  • ${f.port} (${f.service})${if (f.banner.isNotBlank()) " — ${f.banner}" else ""}")
+                    }
+                }
+                appendLine()
             }
         }
     }
@@ -824,6 +978,7 @@ class NetworkManager {
         }
 
         val probePorts = listOf(
+            21 to "FTP",
             22 to "SSH",
             23 to "Telnet",
             53 to "DNS",
@@ -849,16 +1004,19 @@ class NetworkManager {
 
                     var banner = ""
                     try {
-                        if (port == 80 || port == 8000 || port == 8080) {
+                        if (port == 21 || port == 22) {
+                            val reader = socket.getInputStream().bufferedReader()
+                            banner = reader.readLine()?.trim()?.take(64).orEmpty()
+                        } else if (port == 80 || port == 8000 || port == 8080) {
                             val req = "HEAD / HTTP/1.0\r\nHost: $ip\r\nConnection: close\r\n\r\n"
                             socket.getOutputStream().write(req.toByteArray(Charsets.US_ASCII))
                             socket.getOutputStream().flush()
                             val reader = socket.getInputStream().bufferedReader()
-                            for (i in 0 until 6) {
+                            for (i in 0 until 8) {
                                 val line = reader.readLine() ?: break
                                 if (line.isBlank()) break
                                 if (line.startsWith("Server:", ignoreCase = true)) {
-                                    banner = line.substringAfter(":").trim()
+                                    banner = line.substringAfter(":").trim().take(64)
                                     break
                                 }
                             }
@@ -873,7 +1031,7 @@ class NetworkManager {
                                 if (line.startsWith("Server:", ignoreCase = true) ||
                                     line.startsWith("Public:", ignoreCase = true)
                                 ) {
-                                    banner = line.trim()
+                                    banner = line.trim().take(64)
                                     break
                                 }
                             }
@@ -899,7 +1057,7 @@ class NetworkManager {
 
         val hasCamera = findings.any { it.isCameraStream }
         val hasHighRisk = findings.any { it.port in listOf(23, 5555) }
-        val hasMediumRisk = hasCamera || findings.any { it.port in listOf(80, 445, 8000, 8080) }
+        val hasMediumRisk = hasCamera || findings.any { it.port in listOf(21, 80, 445, 8000, 8080) }
 
         val deviceClass = when {
             hasCamera -> "IP Kamera / NVR"
