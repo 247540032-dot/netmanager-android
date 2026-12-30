@@ -572,9 +572,10 @@ fun NetManagerApp() {
                             items(devices, key = { it.ip }) { dev ->
                                 val isBlocked = blockedDevices.contains(dev.ip)
                                 val displayName = customNames[dev.mac.uppercase(Locale.ROOT)]
-                                    ?: dev.hostName
-                                    ?: dev.vendor
-                                    ?: "Ağ Cihazı"
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: dev.hostName?.takeIf { it.isNotBlank() }
+                                    ?: dev.vendor?.takeIf { it.isNotBlank() }
+                                    ?: "Bilinmeyen Cihaz"
                                 val activeApps = blockedAppsByIp[dev.ip] ?: emptySet()
                                 val bwLimit = bandwidthByIp[dev.ip]
 
@@ -825,6 +826,12 @@ fun NetManagerApp() {
                         ) {
                             items(targets, key = { it.ip }) { dev ->
                                 val result = surfaceResults[dev.ip]
+                                val displayName = customNames[dev.mac.uppercase(Locale.ROOT)]
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: dev.hostName?.takeIf { it.isNotBlank() }
+                                    ?: dev.vendor?.takeIf { it.isNotBlank() }
+                                    ?: "Bilinmeyen Cihaz"
+
                                 Card(
                                     shape = RoundedCornerShape(12.dp),
                                     backgroundColor = cardBg,
@@ -843,13 +850,15 @@ fun NetManagerApp() {
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = dev.hostName ?: dev.vendor ?: dev.ip,
+                                                    text = displayName,
                                                     fontSize = 14.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = textColor
+                                                    color = textColor,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                                 Text(
-                                                    text = dev.ip,
+                                                    text = "${dev.ip} • ${dev.mac}",
                                                     fontSize = 11.sp,
                                                     color = subTextColor,
                                                     fontFamily = FontFamily.Monospace
