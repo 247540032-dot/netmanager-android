@@ -1,20 +1,27 @@
 package com.example.networkmanager
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -37,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.example.networkmanager.core.SeismographFrame
 import java.util.Locale
 import kotlin.math.abs
@@ -50,6 +58,10 @@ fun MonitorDashboardScreen(
     seismographFrame: SeismographFrame? = null,
     windowSeconds: Int = 20,
     onWindowChange: ((Int) -> Unit)? = null,
+    blockedApps: Set<AppBlockProfile> = emptySet(),
+    onToggleAppBlock: ((AppBlockProfile) -> Unit)? = null,
+    currentBandwidthLimitKbps: Int? = null,
+    onSetBandwidthLimit: ((Int) -> Unit)? = null,
     onRefresh: () -> Unit,
     onShareReport: () -> Unit = {},
     onClear: () -> Unit,
@@ -59,6 +71,7 @@ fun MonitorDashboardScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf("Tümü") } // "Tümü", "DNS", "SNI"
+    var embeddedUrl by remember { mutableStateOf<String?>(null) }
 
     val bgColor = if (isDarkTheme) Color(0xFF0E1411) else Color(0xFFF4F7F5)
     val cardBg = if (isDarkTheme) Color(0xFF151E1A) else Color(0xFFFFFFFF)
@@ -105,6 +118,24 @@ fun MonitorDashboardScreen(
                 entry.type.lowercase(Locale.ROOT).contains(q)
             matchesFilter && matchesQuery
         }
+    }
+
+    // Uygulama içi gömülü WebView modu açıksa doğrudan onu göster (Chrome'a çıkmadan)
+    if (embeddedUrl != null) {
+        EmbeddedWebViewer(
+            initialUrl = embeddedUrl!!,
+            isDarkTheme = isDarkTheme,
+            cardBg = cardBg,
+            bgColor = bgColor,
+            textColor = textColor,
+            subTextColor = subTextColor,
+            emerald = emerald,
+            goldIcon = goldIcon,
+            goldBorder = goldBorder,
+            onOpenExternal = { url -> openDomainExternal(context, url) },
+            onClose = { embeddedUrl = null }
+        )
+        return
     }
 
     Surface(
@@ -161,7 +192,12 @@ fun MonitorDashboardScreen(
                             )
                         }
                         Text(
-                            text = "$targetIp • ${if (isMonitorAlive) "Aktif" else "Durduruldu"}",
+                            text = buildString {
+                                append("$targetIp • ${if (isMonitorAlive) "Aktif" else "Durduruldu"}")
+                                if (currentBandwidthLimitKbps != null && currentBandwidthLimitKbps > 0) {
+                                    append(" • ${currentBandwidthLimitKbps} KB/s")
+                                }
+                            },
                             fontSize = 12.sp,
                             color = subTextColor,
                             maxLines = 1
@@ -215,7 +251,7 @@ fun MonitorDashboardScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             // Özet Sayaç Kartları
             Row(
@@ -251,10 +287,100 @@ fun MonitorDashboardScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // "Çilek": Tek Dokunuşla Uygulama / Servis Kesici & Hız Sınırı (tc)
+            if (onToggleAppBlock != null || onSetBandwidthLimit != null) {
+                Card(
+                    shape = RoundedCornerShape(12.dp),
+                    backgroundColor = cardBg,
+                    border = BorderStroke(1.dp, goldBorder),
+                    elevation = 0.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (onToggleAppBlock != null) {
+                            Text(
+                                text = "Uygulama Kesici (Diğer internet açık kalır)",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = goldIcon
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                AppBlockProfile.values().forEach { profile ->
+                                    val isBlocked = blockedApps.contains(profile)
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (isBlocked) dangerRed.copy(alpha = 0.22f) else if (isDarkTheme) Color(0xFF1C2922) else Color(0xFFE7F3EC),
+                                        border = BorderStroke(1.dp, if (isBlocked) dangerRed else goldBorder.copy(alpha = 0.7f)),
+                                        modifier = Modifier.clickable {
+                                            onToggleAppBlock(profile)
+                                        }
+                                    ) {
+                                        Text(
+                                            text = if (isBlocked) "✕ ${profile.displayName}" else profile.displayName,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isBlocked) dangerRed else textColor,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (onSetBandwidthLimit != null) {
+                            Text(
+                                text = "Hız Sınırı (tc): ${currentBandwidthLimitKbps?.takeIf { it > 0 }?.let { "$it KB/s" } ?: "Limitsiz"}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = emerald
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(0 to "Limitsiz", 50 to "50 KB/s", 150 to "150 KB/s", 250 to "250 KB/s", 500 to "500 KB/s").forEach { (kbps, label) ->
+                                    val active = (currentBandwidthLimitKbps ?: 0) == kbps
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (active) emeraldDark else Color.Transparent,
+                                        border = BorderStroke(1.dp, if (active) emerald else goldBorder.copy(alpha = 0.65f)),
+                                        modifier = Modifier.clickable {
+                                            onSetBandwidthLimit(kbps)
+                                        }
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (active) Color.White else subTextColor,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
 
             // Çift Kutuplu Sismograf (DNS ↑ / SNI ↓) + Patlama (Burst) Uyarısı
-            // core.SeismographFrame alan adlarına bağımlı kalmadan reflection ile güvenli okuma + canlı trafficEntries fallback
             BipolarSeismographCard(
                 frame = seismographFrame,
                 trafficEntries = trafficEntries,
@@ -273,7 +399,7 @@ fun MonitorDashboardScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // En Çok İstek Alanlar (varsa)
+            // En Çok İstek Alanlar (varsa) - Gömülü WebView'de açar
             if (topDomains.isNotEmpty()) {
                 Card(
                     shape = RoundedCornerShape(12.dp),
@@ -287,7 +413,7 @@ fun MonitorDashboardScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "En Aktif Alan Adları",
+                            text = "En Aktif Alan Adları (Uygulama içi aç)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = goldIcon
@@ -304,7 +430,7 @@ fun MonitorDashboardScreen(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clickable {
-                                            openDomainInBrowser(context, domain)
+                                            embeddedUrl = normalizeDomainUrl(domain)
                                         }
                                 ) {
                                     Text(
@@ -419,7 +545,7 @@ fun MonitorDashboardScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        openDomainInBrowser(context, entry.domain)
+                                        embeddedUrl = normalizeDomainUrl(entry.domain)
                                     }
                             ) {
                                 Row(
@@ -487,6 +613,131 @@ fun MonitorDashboardScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun EmbeddedWebViewer(
+    initialUrl: String,
+    isDarkTheme: Boolean,
+    cardBg: Color,
+    bgColor: Color,
+    textColor: Color,
+    subTextColor: Color,
+    emerald: Color,
+    goldIcon: Color,
+    goldBorder: Color,
+    onOpenExternal: (String) -> Unit,
+    onClose: () -> Unit
+) {
+    var currentUrl by remember { mutableStateOf(initialUrl) }
+    var pageTitle by remember { mutableStateOf("Yükleniyor...") }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = bgColor
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(cardBg)
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                IconButton(onClick = {
+                    val wv = webViewRef
+                    if (wv != null && wv.canGoBack()) wv.goBack() else onClose()
+                }) {
+                    Icon(
+                        imageVector = Icons.Default.ArrowBack,
+                        contentDescription = "Geri",
+                        tint = goldIcon
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                    Text(
+                        text = pageTitle,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = textColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = currentUrl,
+                        fontSize = 10.sp,
+                        color = subTextColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                IconButton(onClick = { webViewRef?.reload() }) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Yenile",
+                        tint = emerald
+                    )
+                }
+                IconButton(onClick = { onOpenExternal(currentUrl) }) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = "Dışarıda Aç",
+                        tint = goldIcon
+                    )
+                }
+                IconButton(onClick = onClose) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Kapat",
+                        tint = Color(0xFFEF4444)
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(goldBorder.copy(alpha = 0.6f))
+            )
+
+            AndroidView(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.builtInZoomControls = true
+                        settings.displayZoomControls = false
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                super.onPageFinished(view, url)
+                                if (!url.isNullOrBlank()) currentUrl = url
+                            }
+                        }
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onReceivedTitle(view: WebView?, title: String?) {
+                                super.onReceivedTitle(view, title)
+                                if (!title.isNullOrBlank()) pageTitle = title
+                            }
+                        }
+                        loadUrl(initialUrl)
+                        webViewRef = this
+                    }
+                }
+            )
         }
     }
 }
@@ -600,7 +851,6 @@ private fun extractSeismoBars(
         }
     }
 
-    // Fallback: doğrudan trafficEntries üzerinden zaman penceresi grafiği üret
     val nowMs = System.currentTimeMillis()
     val bucketCount = 20
     val windowMs = windowSeconds.coerceIn(10, 60) * 1000L
@@ -747,7 +997,6 @@ private fun BipolarSeismographCard(
                 }
             }
 
-            // Çift kutuplu Canvas grafiği
             val gridColor = if (isDarkTheme) Color(0xFF24332C) else Color(0xFFDCE6E0)
 
             Box(
@@ -763,7 +1012,6 @@ private fun BipolarSeismographCard(
                     val midY = h / 2f
                     val maxAmp = (h / 2f) - 4f
 
-                    // Orta çizgi ve yatay referans çizgileri
                     drawLine(
                         color = gridColor,
                         start = Offset(0f, midY * 0.5f),
@@ -844,10 +1092,13 @@ private fun BipolarSeismographCard(
     }
 }
 
-private fun openDomainInBrowser(context: android.content.Context, domain: String) {
+private fun normalizeDomainUrl(domain: String): String {
     val clean = domain.trim().removePrefix("http://").removePrefix("https://")
-    if (clean.isEmpty()) return
-    val uri = Uri.parse("https://$clean")
+    return if (clean.isEmpty()) "about:blank" else "https://$clean"
+}
+
+private fun openDomainExternal(context: android.content.Context, url: String) {
+    val uri = Uri.parse(url)
     try {
         val chromeIntent = Intent(Intent.ACTION_VIEW, uri).apply {
             setPackage("com.android.chrome")
@@ -862,7 +1113,7 @@ private fun openDomainInBrowser(context: android.content.Context, domain: String
                 }
             )
         } catch (_: Exception) {
-            Toast.makeText(context, "Bağlantı açılamadı: $clean", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Bağlantı açılamadı: $url", Toast.LENGTH_SHORT).show()
         }
     }
 }
