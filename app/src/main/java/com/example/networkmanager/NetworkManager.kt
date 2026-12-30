@@ -44,10 +44,20 @@ data class SurfaceScanResult(
     val scannedAt: String
 )
 
+enum class AppBlockProfile(val displayName: String, val domains: List<String>) {
+    YOUTUBE("YouTube", listOf("youtube.com", "googlevideo.com", "ytimg.com", "youtu.be")),
+    INSTAGRAM("Instagram", listOf("instagram.com", "cdninstagram.com", "ig.me")),
+    FACEBOOK("Facebook", listOf("facebook.com", "fbcdn.net", "fbsbx.com")),
+    WHATSAPP("WhatsApp", listOf("whatsapp.com", "whatsapp.net")),
+    TIKTOK("TikTok", listOf("tiktok.com", "tiktokcdn.com", "musical.ly"))
+}
+
 class NetworkManager {
 
     private val activeSpoofProcesses = mutableMapOf<String, MutableList<Process>>()
     private val activeMonitorProcesses = mutableMapOf<String, Process>()
+    private val activeAppBlocks = mutableMapOf<String, MutableSet<AppBlockProfile>>()
+    private val activeBandwidthLimitsKbps = mutableMapOf<String, Int>()
     private val _trafficEntries = mutableListOf<TrafficEntry>()
     private val _logs = mutableListOf<String>()
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
@@ -514,6 +524,135 @@ class NetworkManager {
         return ok
     }
 
+    // ==========================
+    // YENİ: UYGULAMA / SERVİS BAZLI KESİCİ ("ÇİLEK")
+    // ==========================
+
+    fun getBlockedApps(targetIp: String): Set<AppBlockProfile> {
+        return synchronized(activeAppBlocks) {
+            activeAppBlocks[targetIp]?.toSet() ?: emptySet()
+        }
+    }
+
+    fun blockAppForDevice(
+        context: Context,
+        targetIp: String,
+        profile: AppBlockProfile,
+        interfaceName: String = "wlan0"
+    ): Pair<Boolean, String> {
+        if (!isValidIp(targetIp)) return Pair(false, "Geçersiz IP: $targetIp")
+        if (!isMitmActive(targetIp)) {
+            val (ok, msg) = startArpSpoof(context, targetIp, interfaceName)
+            if (!ok) return Pair(false, "Uygulama engeli için MITM başlatılamadı: $msg")
+        }
+
+        var successCount = 0
+        for (domain in profile.domains) {
+            val cmd = "iptables -I FORWARD -s $targetIp -m string --string \"$domain\" --algo bm -j DROP"
+            val (ok, _) = runRootCommand(cmd)
+            if (ok) successCount++
+        }
+
+        return if (successCount > 0) {
+            synchronized(activeAppBlocks) {
+                activeAppBlocks.getOrPut(targetIp) { mutableSetOf() }.add(profile)
+            }
+            val msg = "${profile.displayName} engellendi: $targetIp"
+            addLog(msg)
+            Pair(true, msg)
+        } else {
+            val msg = "${profile.displayName} kuralı eklenemedi (çekirdek xt_string modülünü desteklemiyor olabilir)."
+            addLog("HATA: $msg")
+            Pair(false, msg)
+        }
+    }
+
+    fun unblockAppForDevice(
+        targetIp: String,
+        profile: AppBlockProfile
+    ): Pair<Boolean, String> {
+        if (!isValidIp(targetIp)) return Pair(false, "Geçersiz IP: $targetIp")
+
+        for (domain in profile.domains) {
+            runRootCommand("iptables -D FORWARD -s $targetIp -m string --string \"$domain\" --algo bm -j DROP")
+        }
+
+        synchronized(activeAppBlocks) {
+            activeAppBlocks[targetIp]?.remove(profile)
+            if (activeAppBlocks[targetIp].isNullOrEmpty()) {
+                activeAppBlocks.remove(targetIp)
+            }
+        }
+        val msg = "${profile.displayName} açıldı: $targetIp"
+        addLog(msg)
+        return Pair(true, msg)
+    }
+
+    // ==========================
+    // YENİ: HIZ SINIRI / BANT GENİŞLİĞİ (tc)
+    // ==========================
+
+    fun getBandwidthLimitKbps(targetIp: String): Int? {
+        return synchronized(activeBandwidthLimitsKbps) {
+            activeBandwidthLimitsKbps[targetIp]
+        }
+    }
+
+    fun setBandwidthLimit(
+        context: Context,
+        targetIp: String,
+        limitKbps: Int,
+        interfaceName: String = "wlan0"
+    ): Pair<Boolean, String> {
+        if (!isValidIp(targetIp)) return Pair(false, "Geçersiz IP: $targetIp")
+        if (!isValidInterface(interfaceName)) return Pair(false, "Geçersiz arayüz: $interfaceName")
+        if (limitKbps <= 0) return clearBandwidthLimit(targetIp, interfaceName)
+
+        if (!isMitmActive(targetIp)) {
+            val (ok, msg) = startArpSpoof(context, targetIp, interfaceName)
+            if (!ok) return Pair(false, "Hız sınırı için MITM başlatılamadı: $msg")
+        }
+
+        val lastOctet = targetIp.substringAfterLast('.').toIntOrNull()?.coerceIn(2, 254) ?: 10
+        val classId = "1:$lastOctet"
+        val rateKbit = (limitKbps * 8).coerceAtLeast(64)
+
+        val setupCmd = buildString {
+            append("tc qdisc add dev $interfaceName root handle 1: htb default 1 2>/dev/null || true; ")
+            append("tc class replace dev $interfaceName parent 1: classid $classId htb rate ${rateKbit}kbit ceil ${rateKbit}kbit; ")
+            append("tc filter replace dev $interfaceName protocol ip parent 1:0 prio 1 u32 match ip dst $targetIp flowid $classId")
+        }
+        val (ok, out) = runRootCommand(setupCmd)
+        return if (ok) {
+            synchronized(activeBandwidthLimitsKbps) {
+                activeBandwidthLimitsKbps[targetIp] = limitKbps
+            }
+            val msg = "Hız sınırı ayarlandı: $targetIp → ${limitKbps} KB/s"
+            addLog(msg)
+            Pair(true, msg)
+        } else {
+            val msg = "tc hız sınırı hatası: $out"
+            addLog("HATA: $msg")
+            Pair(false, msg)
+        }
+    }
+
+    fun clearBandwidthLimit(
+        targetIp: String,
+        interfaceName: String = "wlan0"
+    ): Pair<Boolean, String> {
+        if (!isValidIp(targetIp)) return Pair(false, "Geçersiz IP: $targetIp")
+        if (!isValidInterface(interfaceName)) return Pair(false, "Geçersiz arayüz: $interfaceName")
+
+        runRootCommand("tc qdisc del dev $interfaceName root 2>/dev/null || true")
+        synchronized(activeBandwidthLimitsKbps) {
+            activeBandwidthLimitsKbps.remove(targetIp)
+        }
+        val msg = "Hız sınırı kaldırıldı: $targetIp"
+        addLog(msg)
+        return Pair(true, msg)
+    }
+
     fun getTrafficEntries(targetIp: String? = null): List<TrafficEntry> {
         return synchronized(_trafficEntries) {
             if (targetIp == null) _trafficEntries.toList()
@@ -541,6 +680,8 @@ class NetworkManager {
             appendLine("Tarih/Saat: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())}")
             appendLine("MITM Aktif: ${if (isMitmActive(targetIp)) "Evet" else "Hayır"}")
             appendLine("Monitör Aktif: ${if (isMonitorActive(targetIp)) "Evet" else "Hayır"}")
+            appendLine("Hız Sınırı: ${getBandwidthLimitKbps(targetIp)?.let { "$it KB/s" } ?: "Limitsiz"}")
+            appendLine("Engelli Uygulamalar: ${getBlockedApps(targetIp).joinToString { it.displayName }.ifBlank { "Yok" }}")
             appendLine("Toplam İstek: $totalReq (Tekil Kayıt: ${entries.size})")
             appendLine()
             appendLine("## En Aktif Alan Adları")
@@ -706,7 +847,6 @@ class NetworkManager {
                     socket.connect(InetSocketAddress(ip, port), timeoutMs)
                     socket.soTimeout = timeoutMs
 
-                    // Port açık! Banner okuma hatası / timeout portu listeden düşürmemeli.
                     var banner = ""
                     try {
                         if (port == 80 || port == 8000 || port == 8080) {
