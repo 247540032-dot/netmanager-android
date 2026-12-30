@@ -1,9 +1,6 @@
 package com.example.networkmanager
 
-import android.app.Activity
-import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -18,154 +15,369 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.view.WindowCompat
-import com.example.networkmanager.core.BurstAndSeismographEngine
-import com.example.networkmanager.core.CaptureHonesty
-import com.example.networkmanager.core.CommandResult
-import com.example.networkmanager.core.DeviceIdentityResolver
-import com.example.networkmanager.core.MonitorSettings
-import com.example.networkmanager.core.NetworkManagerBridge
-import com.example.networkmanager.core.RollbackRegistry
-import com.example.networkmanager.core.SeismographConfig
-import com.example.networkmanager.core.SeismographFrame
-import com.example.networkmanager.core.SharedPrefsLabelStore
-import com.example.networkmanager.core.TrafficSample
+import com.example.networkmanager.core.IntentAction
+import com.example.networkmanager.core.IntentEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
-    private val networkManager = NetworkManager()
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            NetManagerApp(networkManager)
+            NetManagerApp()
         }
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        networkManager.stopArpSpoof(null)
     }
 }
 
 @Composable
-fun NetManagerApp(networkManager: NetworkManager = remember { NetworkManager() }) {
+fun NetManagerApp() {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("netmanager_prefs", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
+    val networkManager = remember { NetworkManager() }
+    val intentEngine = remember { IntentEngine() }
 
-    var isDarkTheme by remember { mutableStateOf(prefs.getBoolean("dark_theme", true)) }
-    var hideIpv6 by remember { mutableStateOf(prefs.getBoolean("hide_ipv6", true)) }
-    var interfaceName by remember { mutableStateOf(prefs.getString("iface", "wlan0") ?: "wlan0") }
-    var seismographWindowSeconds by remember { mutableStateOf(20) }
+    var isDarkTheme by remember { mutableStateOf(true) }
+    var isScanning by remember { mutableStateOf(false) }
+    var isRootAvailable by remember { mutableStateOf<Boolean?>(null) }
+    var devices by remember { mutableStateOf<List<NetworkDevice>>(emptyList()) }
+    var customNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var statusMessage by remember { mutableStateOf("Hazır. Cihazları görmek için 'Cihazları Tara' butonuna dokun.") }
 
-    val labelStore = remember {
-        SharedPrefsLabelStore(
-            readMap = {
-                prefs.all.filterKeys { it.startsWith("name_") }
-                    .mapKeys { it.key.removePrefix("name_").uppercase() }
-                    .mapValues { it.value.toString() }
-            },
-            writeEntry = { mac, label ->
-                val key = "name_${mac.uppercase()}"
-                if (label == null) prefs.edit().remove(key).apply()
-                else prefs.edit().putString(key, label).apply()
-            },
-            clearEntries = {
-                val editor = prefs.edit()
-                prefs.all.keys.filter { it.startsWith("name_") }.forEach { editor.remove(it) }
-                editor.apply()
-            }
-        )
-    }
+    var selectedMonitorIp by remember { mutableStateOf<String?>(null) }
+    var trafficEntries by remember { mutableStateOf<List<TrafficEntry>>(emptyList()) }
+    var windowSeconds by remember { mutableStateOf(20) }
 
-    val identityResolver = remember { DeviceIdentityResolver(labelStore) }
-    val burstEngine = remember {
-        BurstAndSeismographEngine(SeismographConfig(windowSeconds = seismographWindowSeconds))
-    }
-    val rollbackRegistry = remember {
-        RollbackRegistry { cmd ->
-            try {
-                val p = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
-                val out = p.inputStream.bufferedReader().readText().trim()
-                val err = p.errorStream.bufferedReader().readText().trim()
-                val code = p.waitFor()
-                CommandResult(
-                    command = cmd,
-                    exitCode = code,
-                    verified = code == 0,
-                    detail = if (out.isNotEmpty()) out else err
-                )
-            } catch (e: Exception) {
-                CommandResult(
-                    command = cmd,
-                    exitCode = -1,
-                    verified = false,
-                    detail = e.message ?: "Bilinmeyen hata"
-                )
-            }
-        }
-    }
-    val bridge = remember {
-        NetworkManagerBridge(
-            identityResolver = identityResolver,
-            burstEngine = burstEngine,
-            rollbackRegistry = rollbackRegistry,
-            settings = MonitorSettings(
-                nightMode = isDarkTheme,
-                hideIpv6 = hideIpv6,
-                seismographWindowSeconds = seismographWindowSeconds
+    var blockedAppsByIp by remember { mutableStateOf<Map<String, Set<AppBlockProfile>>>(emptyMap()) }
+    var bandwidthByIp by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var blockedDevices by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var surfaceResults by remember { mutableStateOf<Map<String, SurfaceScanResult>>(emptyMap()) }
+
+    var aiInput by remember { mutableStateOf("") }
+    var aiMessages by remember {
+        mutableStateOf(
+            listOf(
+                "AI Komuta Paneli hazır. Örnekler: 'kimler bağlı', '10.150.176.3 youtube kes 15 dk', 'oyun modu 150 kb', 'hepsini aç'"
             )
         )
     }
 
-    var devices by remember { mutableStateOf<List<NetworkDevice>>(emptyList()) }
-    var blockedIps by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var activeMitmIps by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var deviceNames by remember {
-        mutableStateOf(
-            prefs.all.filterKeys { it.startsWith("name_") }
-                .mapKeys { it.key.removePrefix("name_").uppercase() }
-                .mapValues { it.value.toString() }
-        )
+    var showLogsDialog by remember { mutableStateOf(false) }
+    var selectedTab by remember { mutableStateOf(0) } // 0: Cihazlar, 1: AI Komut, 2: Yüzey & Keşif
+
+    // Başlangıçta root kontrolü
+    LaunchedEffect(Unit) {
+        val ok = withContext(Dispatchers.IO) { networkManager.checkRoot() }
+        isRootAvailable = ok
+        if (!ok) {
+            statusMessage = "Root erişimi alınamadı. Magisk / KernelSU iznini kontrol et."
+        }
     }
 
-    var gatewayIp by remember { mutableStateOf<String?>(null) }
-    var rootAvailable by remember { mutableStateOf<Boolean?>(null) }
-    var selectedTab by remember { mutableStateOf(0) }
-    var isScanning by remember { mutableStateOf(false) }
-    var statusText by remember { mutableStateOf("Taramak için butona dokunun.") }
-    var showSettingsDialog by remember { mutableStateOf(false) }
-    var showLogsDialog by remember { mutableStateOf(false) }
-    var logEntries by remember { mutableStateOf<List<String>>(emptyList()) }
-    var editingMac by remember { mutableStateOf<String?>(null) }
-    var editingNameInput by remember { mutableStateOf("") }
-    var monitorTargetIp by remember { mutableStateOf<String?>(null) }
-    var trafficEntries by remember { mutableStateOf<List<TrafficEntry>>(emptyList()) }
-    var monitorAlive by remember { mutableStateOf(true) }
-    var seismographFrame by remember { mutableStateOf<SeismographFrame?>(null) }
-    var lastSampleSignature by remember { mutableStateOf("") }
-    var surfaceTargetDevice by remember { mutableStateOf<NetworkDevice?>(null) }
-    var surfaceScanResult by remember { mutableStateOf<SurfaceScanResult?>(null) }
-    var isSurfaceScanning by remember { mutableStateOf(false) }
+    // Canlı monitör açıkken trafik verilerini periyodik tazele
+    LaunchedEffect(selectedMonitorIp) {
+        val ip = selectedMonitorIp ?: return@LaunchedEffect
+        while (selectedMonitorIp == ip) {
+            val list = withContext(Dispatchers.IO) { networkManager.getTrafficEntries(ip) }
+            trafficEntries = list
+            delay(1200)
+        }
+    }
+
+    fun scanNetwork() {
+        if (isScanning) return
+        scope.launch {
+            isScanning = true
+            statusMessage = "Ağ taranıyor..."
+            val list = withContext(Dispatchers.IO) { networkManager.getConnectedDevices() }
+            devices = list
+            statusMessage = "${list.size} cihaz bulundu."
+            isScanning = false
+        }
+    }
+
+    fun toggleAppBlock(targetIp: String, profile: AppBlockProfile) {
+        scope.launch {
+            val currentSet = blockedAppsByIp[targetIp] ?: emptySet()
+            val isCurrentlyBlocked = currentSet.contains(profile)
+            val (ok, msg) = withContext(Dispatchers.IO) {
+                if (isCurrentlyBlocked) {
+                    networkManager.unblockAppForDevice(targetIp, profile)
+                } else {
+                    networkManager.blockAppForDevice(context, targetIp, profile)
+                }
+            }
+            val updated = withContext(Dispatchers.IO) { networkManager.getBlockedApps(targetIp) }
+            blockedAppsByIp = blockedAppsByIp + (targetIp to updated)
+            statusMessage = msg
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            if (!ok) {
+                aiMessages = listOf("⚠ $msg") + aiMessages
+            }
+        }
+    }
+
+    fun applyBandwidthLimit(targetIp: String, kbps: Int) {
+        scope.launch {
+            val (ok, msg) = withContext(Dispatchers.IO) {
+                if (kbps <= 0) {
+                    networkManager.clearBandwidthLimit(targetIp)
+                } else {
+                    networkManager.setBandwidthLimit(context, targetIp, kbps)
+                }
+            }
+            bandwidthByIp = if (kbps <= 0) {
+                bandwidthByIp - targetIp
+            } else {
+                bandwidthByIp + (targetIp to kbps)
+            }
+            statusMessage = msg
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            if (!ok) {
+                aiMessages = listOf("⚠ $msg") + aiMessages
+            }
+        }
+    }
+
+    fun shareSessionReport(targetIp: String) {
+        val report = networkManager.exportSessionReport(targetIp)
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "NetManager Raporu - $targetIp")
+            putExtra(Intent.EXTRA_TEXT, report)
+        }
+        context.startActivity(Intent.createChooser(sendIntent, "Raporu Paylaş"))
+    }
+
+    fun executeAiCommand(raw: String) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return
+        aiInput = ""
+
+        val topIp = trafficEntries
+            .groupBy { it.targetIp }
+            .maxByOrNull { (_, list) -> list.sumOf { it.count } }
+            ?.key
+
+        val parsed = intentEngine.parse(
+            rawInput = trimmed,
+            devices = devices,
+            customNames = customNames,
+            topTrafficIp = topIp,
+            surfaceResults = surfaceResults
+        )
+
+        aiMessages = listOf("› $trimmed", parsed.replyMessage) + aiMessages.take(28)
+
+        scope.launch {
+            when (parsed.action) {
+                IntentAction.STATUS_REPORT, IntentAction.UNKNOWN -> Unit
+
+                IntentAction.RESET_ALL -> {
+                    withContext(Dispatchers.IO) {
+                        blockedDevices.forEach { networkManager.unblockDevice(it) }
+                        blockedAppsByIp.forEach { (ip, apps) ->
+                            apps.forEach { networkManager.unblockAppForDevice(ip, it) }
+                        }
+                        bandwidthByIp.keys.forEach { networkManager.clearBandwidthLimit(it) }
+                        networkManager.stopArpSpoof(null)
+                    }
+                    blockedDevices = emptySet()
+                    blockedAppsByIp = emptyMap()
+                    bandwidthByIp = emptyMap()
+                    statusMessage = "Tüm oturumlar ve kısıtlamalar sıfırlandı."
+                }
+
+                IntentAction.GAME_MODE -> {
+                    val limit = parsed.bandwidthKbps ?: 150
+                    val targets = devices.filter { !it.isSelf && !it.isGateway }
+                    withContext(Dispatchers.IO) {
+                        targets.forEach { dev ->
+                            networkManager.setBandwidthLimit(context, dev.ip, limit)
+                        }
+                    }
+                    val newMap = bandwidthByIp.toMutableMap()
+                    targets.forEach { newMap[it.ip] = limit }
+                    bandwidthByIp = newMap
+                    statusMessage = "Oyun Modu aktif (${targets.size} cihaz → $limit KB/s)."
+                }
+
+                IntentAction.BLOCK_DEVICE -> {
+                    val targets = if (parsed.applyToAll) {
+                        devices.filter { !it.isSelf && !it.isGateway }.map { it.ip }
+                    } else {
+                        listOfNotNull(parsed.targetIp)
+                    }
+                    withContext(Dispatchers.IO) {
+                        targets.forEach { networkManager.blockDevice(context, it) }
+                    }
+                    blockedDevices = blockedDevices + targets
+                    statusMessage = "${targets.size} cihaz engellendi."
+                }
+
+                IntentAction.UNBLOCK_DEVICE -> {
+                    val targets = if (parsed.applyToAll) {
+                        devices.filter { !it.isSelf && !it.isGateway }.map { it.ip }
+                    } else {
+                        listOfNotNull(parsed.targetIp)
+                    }
+                    withContext(Dispatchers.IO) {
+                        targets.forEach { networkManager.unblockDevice(it) }
+                    }
+                    blockedDevices = blockedDevices - targets.toSet()
+                    statusMessage = "${targets.size} cihazın engeli kaldırıldı."
+                }
+
+                IntentAction.BLOCK_APP -> {
+                    val profile = parsed.appProfile ?: return@launch
+                    val targets = if (parsed.applyToAll) {
+                        devices.filter { !it.isSelf && !it.isGateway }.map { it.ip }
+                    } else {
+                        listOfNotNull(parsed.targetIp)
+                    }
+                    targets.forEach { ip ->
+                        withContext(Dispatchers.IO) {
+                            networkManager.blockAppForDevice(context, ip, profile)
+                        }
+                        val updated = withContext(Dispatchers.IO) { networkManager.getBlockedApps(ip) }
+                        blockedAppsByIp = blockedAppsByIp + (ip to updated)
+                    }
+                    statusMessage = "${profile.displayName} engellendi."
+                }
+
+                IntentAction.UNBLOCK_APP -> {
+                    val profile = parsed.appProfile ?: return@launch
+                    val targets = if (parsed.applyToAll) {
+                        devices.filter { !it.isSelf && !it.isGateway }.map { it.ip }
+                    } else {
+                        listOfNotNull(parsed.targetIp)
+                    }
+                    targets.forEach { ip ->
+                        withContext(Dispatchers.IO) {
+                            networkManager.unblockAppForDevice(ip, profile)
+                        }
+                        val updated = withContext(Dispatchers.IO) { networkManager.getBlockedApps(ip) }
+                        blockedAppsByIp = blockedAppsByIp + (ip to updated)
+                    }
+                    statusMessage = "${profile.displayName} açıldı."
+                }
+
+                IntentAction.LIMIT_BANDWIDTH -> {
+                    val limit = parsed.bandwidthKbps ?: 150
+                    val targets = if (parsed.applyToAll) {
+                        devices.filter { !it.isSelf && !it.isGateway }.map { it.ip }
+                    } else {
+                        listOfNotNull(parsed.targetIp)
+                    }
+                    targets.forEach { ip ->
+                        withContext(Dispatchers.IO) {
+                            networkManager.setBandwidthLimit(context, ip, limit)
+                        }
+                        bandwidthByIp = bandwidthByIp + (ip to limit)
+                    }
+                    statusMessage = "Hız sınırı uygulandı: $limit KB/s."
+                }
+
+                IntentAction.CLEAR_BANDWIDTH -> {
+                    val targets = if (parsed.applyToAll) {
+                        devices.filter { !it.isSelf && !it.isGateway }.map { it.ip }
+                    } else {
+                        listOfNotNull(parsed.targetIp)
+                    }
+                    withContext(Dispatchers.IO) {
+                        targets.forEach { networkManager.clearBandwidthLimit(it) }
+                    }
+                    bandwidthByIp = bandwidthByIp - targets.toSet()
+                    statusMessage = "Hız sınırı kaldırıldı."
+                }
+
+                IntentAction.START_MITM -> {
+                    val ip = parsed.targetIp ?: return@launch
+                    val (ok, msg) = withContext(Dispatchers.IO) {
+                        val arp = networkManager.startArpSpoof(context, ip)
+                        if (arp.first) {
+                            networkManager.startTrafficMonitor(context, ip)
+                        } else {
+                            arp
+                        }
+                    }
+                    statusMessage = msg
+                    if (ok) {
+                        selectedMonitorIp = ip
+                    }
+                }
+
+                IntentAction.STOP_MITM -> {
+                    withContext(Dispatchers.IO) {
+                        networkManager.stopArpSpoof(if (parsed.applyToAll) null else parsed.targetIp)
+                    }
+                    if (parsed.applyToAll || parsed.targetIp == selectedMonitorIp) {
+                        selectedMonitorIp = null
+                    }
+                    statusMessage = "MITM durduruldu."
+                }
+
+                IntentAction.SCAN_SURFACE -> {
+                    val ip = parsed.targetIp ?: return@launch
+                    selectedTab = 2
+                    statusMessage = "Yüzey taranıyor: $ip..."
+                    val result = withContext(Dispatchers.IO) {
+                        networkManager.scanDeviceSurface(ip)
+                    }
+                    surfaceResults = surfaceResults + (ip to result)
+                    statusMessage = "Yüzey taraması bitti: $ip (${result.findings.size} port)"
+                }
+            }
+        }
+    }
+
+    // Canlı monitör ekranı açıksa onu göster
+    val activeMonitor = selectedMonitorIp
+    if (activeMonitor != null) {
+        MonitorDashboardScreen(
+            targetIp = activeMonitor,
+            trafficEntries = trafficEntries,
+            isDarkTheme = isDarkTheme,
+            isMonitorAlive = networkManager.isMonitorActive(activeMonitor),
+            windowSeconds = windowSeconds,
+            onWindowChange = { windowSeconds = it },
+            blockedApps = blockedAppsByIp[activeMonitor] ?: emptySet(),
+            onToggleAppBlock = { profile -> toggleAppBlock(activeMonitor, profile) },
+            currentBandwidthLimitKbps = bandwidthByIp[activeMonitor],
+            onSetBandwidthLimit = { kbps -> applyBandwidthLimit(activeMonitor, kbps) },
+            onRefresh = {
+                scope.launch {
+                    trafficEntries = withContext(Dispatchers.IO) {
+                        networkManager.getTrafficEntries(activeMonitor)
+                    }
+                }
+            },
+            onShareReport = { shareSessionReport(activeMonitor) },
+            onClear = {
+                networkManager.clearTrafficEntries(activeMonitor)
+                trafficEntries = emptyList()
+            },
+            onBack = { selectedMonitorIp = null }
+        )
+        return
+    }
 
     val bgColor = if (isDarkTheme) Color(0xFF0E1411) else Color(0xFFF4F7F5)
     val cardBg = if (isDarkTheme) Color(0xFF151E1A) else Color(0xFFFFFFFF)
@@ -177,116 +389,6 @@ fun NetManagerApp(networkManager: NetworkManager = remember { NetworkManager() }
     val goldIcon = if (isDarkTheme) Color(0xFFD4AF37) else Color(0xFFC49B2A)
     val dangerRed = Color(0xFFEF4444)
 
-    val view = LocalView.current
-    if (!view.isInEditMode) {
-        SideEffect {
-            val window = (view.context as Activity).window
-            window.statusBarColor = bgColor.toArgb()
-            WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !isDarkTheme
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        val ok = withContext(Dispatchers.IO) {
-            val rootOk = networkManager.checkRoot()
-            networkManager.checkOrphanedNetworkState()
-            rootOk
-        }
-        rootAvailable = ok
-        logEntries = networkManager.logs
-    }
-
-    LaunchedEffect(interfaceName) {
-        gatewayIp = withContext(Dispatchers.IO) {
-            networkManager.findGatewayIpAddress(interfaceName)
-        }
-    }
-
-    LaunchedEffect(isDarkTheme, hideIpv6, seismographWindowSeconds) {
-        bridge.updateSettings(
-            bridge.currentSettings().copy(
-                nightMode = isDarkTheme,
-                hideIpv6 = hideIpv6,
-                seismographWindowSeconds = seismographWindowSeconds
-            )
-        )
-    }
-
-    LaunchedEffect(monitorTargetIp, seismographWindowSeconds) {
-        lastSampleSignature = ""
-        while (monitorTargetIp != null) {
-            val target = monitorTargetIp!!
-            val targetMac = devices.firstOrNull { it.ip == target }?.mac?.uppercase() ?: target
-            val (entries, alive, frame) = withContext(Dispatchers.IO) {
-                val e = networkManager.getTrafficEntries(target)
-                val a = networkManager.isMonitorActive(target)
-                val nowMs = System.currentTimeMillis()
-                val dnsSum = e.filter { it.type.equals("DNS", ignoreCase = true) }.sumOf { it.count }
-                val sniSum = e.filter {
-                    it.type.equals("SNI", ignoreCase = true) ||
-                        it.type.equals("HTTPS", ignoreCase = true) ||
-                        it.type.equals("TLS", ignoreCase = true)
-                }.sumOf { it.count }
-                val sig = "$dnsSum:$sniSum:${e.size}"
-                if (sig != lastSampleSignature) {
-                    lastSampleSignature = sig
-                    val recentDns = e.filter {
-                        it.type.equals("DNS", ignoreCase = true) && (nowMs - it.timestampMs <= 3000L)
-                    }.sumOf { it.count.coerceAtLeast(1) }
-                    val recentSni = e.filter {
-                        (it.type.equals("SNI", ignoreCase = true) ||
-                            it.type.equals("HTTPS", ignoreCase = true) ||
-                            it.type.equals("TLS", ignoreCase = true)) &&
-                            (nowMs - it.timestampMs <= 3000L)
-                    }.sumOf { it.count.coerceAtLeast(1) }
-                    if (recentDns > 0 || recentSni > 0) {
-                        bridge.ingestTrafficSample(
-                            mac = targetMac,
-                            sample = TrafficSample(
-                                timestampMs = nowMs,
-                                dnsEvents = recentDns,
-                                sniOrConnEvents = recentSni,
-                                captureHonesty = CaptureHonesty.CAPTURED
-                            )
-                        )
-                    }
-                }
-                val f = bridge.buildSeismograph(targetMac, nowMs)
-                Triple(e, a, f)
-            }
-            trafficEntries = entries
-            monitorAlive = alive
-            seismographFrame = frame
-            delay(350)
-        }
-    }
-
-    fun refreshLogs() {
-        logEntries = networkManager.logs
-    }
-
-    fun scanDevices() {
-        isScanning = true
-        statusText = "Ağ taranıyor ($interfaceName)..."
-        scope.launch(Dispatchers.IO) {
-            val gw = networkManager.findGatewayIpAddress(interfaceName)
-            val result = networkManager.getConnectedDevices(interfaceName, hideIpv6)
-            withContext(Dispatchers.Main) {
-                gatewayIp = gw
-                devices = result
-                isScanning = false
-                statusText = "${result.size} cihaz listelendi ($interfaceName)"
-                refreshLogs()
-            }
-        }
-    }
-
-    val displayedDevices = if (selectedTab == 0) {
-        devices
-    } else {
-        devices.filter { blockedIps.contains(it.ip) }
-    }
-
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = bgColor
@@ -296,536 +398,504 @@ fun NetManagerApp(networkManager: NetworkManager = remember { NetworkManager() }
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
+            // Üst Başlık
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(12.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    when (rootAvailable) {
-                                        true -> emerald
-                                        false -> dangerRed
-                                        null -> goldIcon
-                                    }
-                                )
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "NetManager",
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = textColor
-                        )
-                    }
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = buildString {
-                            append(if (gatewayIp != null) "Ağ Geçidi: $gatewayIp" else "Ağ Geçidi: Bulunamadı")
-                            append(" • Root: ")
-                            append(
-                                when (rootAvailable) {
-                                    true -> "OK"
-                                    false -> "YOK"
-                                    null -> "..."
-                                }
-                            )
+                        text = "NetManager",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = textColor
+                    )
+                    Text(
+                        text = when (isRootAvailable) {
+                            true -> "Root Aktif • Ağ Kontrol Paneli"
+                            false -> "Root Yok • Salt Okunur"
+                            null -> "Root kontrol ediliyor..."
                         },
-                        fontSize = 12.sp,
-                        color = subTextColor,
-                        modifier = Modifier.padding(start = 20.dp, top = 2.dp)
+                        fontSize = 11.sp,
+                        color = if (isRootAvailable == true) emerald else subTextColor
                     )
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(cardBg)
-                            .clickable {
-                                refreshLogs()
-                                showLogsDialog = true
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            border = BorderStroke(1.dp, goldBorder),
-                            color = Color.Transparent,
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Info,
-                                    contentDescription = "Loglar",
-                                    tint = emerald
-                                )
-                            }
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(cardBg)
-                            .clickable { showSettingsDialog = true },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            border = BorderStroke(1.dp, goldBorder),
-                            color = Color.Transparent,
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Settings,
-                                    contentDescription = "Ayarlar",
-                                    tint = goldIcon
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Card(
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp),
-                    backgroundColor = cardBg,
-                    border = BorderStroke(1.dp, goldBorder),
-                    elevation = 0.dp
-                ) {
-                    Column(
-                        modifier = Modifier.padding(vertical = 12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = cardBg,
+                        border = BorderStroke(1.dp, goldBorder),
+                        modifier = Modifier.clickable { showLogsDialog = true }
                     ) {
                         Text(
-                            text = "${devices.size}",
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = emerald
+                            text = "Loglar",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = goldIcon,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = cardBg,
+                        border = BorderStroke(1.dp, goldBorder),
+                        modifier = Modifier.clickable { isDarkTheme = !isDarkTheme }
+                    ) {
                         Text(
-                            text = "Bulunan Cihaz",
-                            fontSize = 12.sp,
-                            color = subTextColor
+                            text = if (isDarkTheme) "Açık" else "Koyu",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = textColor,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
                     }
                 }
-
-                Card(
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp),
-                    backgroundColor = cardBg,
-                    border = BorderStroke(1.dp, goldBorder),
-                    elevation = 0.dp
-                ) {
-                    Column(
-                        modifier = Modifier.padding(vertical = 12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = "${blockedIps.size}",
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = dangerRed
-                        )
-                        Text(
-                            text = "Engellenen",
-                            fontSize = 12.sp,
-                            color = subTextColor
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Button(
-                onClick = { scanDevices() },
-                enabled = !isScanning,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    backgroundColor = emerald,
-                    contentColor = Color(0xFF071A12)
-                ),
-                elevation = ButtonDefaults.elevation(0.dp)
-            ) {
-                Text(
-                    text = if (isScanning) "Taranıyor..." else "Cihazları Tara",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            Text(
-                text = statusText,
-                fontSize = 13.sp,
-                color = subTextColor
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            // Durum Şeridi
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = cardBg,
+                border = BorderStroke(1.dp, goldBorder.copy(alpha = 0.7f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Button(
-                    onClick = { selectedTab = 0 },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, goldBorder),
-                    colors = ButtonDefaults.buttonColors(
-                        backgroundColor = if (selectedTab == 0) emeraldDark else cardBg,
-                        contentColor = if (selectedTab == 0) Color.White else textColor
-                    ),
-                    elevation = ButtonDefaults.elevation(0.dp)
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Tümü (${devices.size})",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
+                        text = statusMessage,
+                        fontSize = 11.sp,
+                        color = subTextColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
-                }
-
-                Button(
-                    onClick = { selectedTab = 1 },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, goldBorder),
-                    colors = ButtonDefaults.buttonColors(
-                        backgroundColor = if (selectedTab == 1) emeraldDark else cardBg,
-                        contentColor = if (selectedTab == 1) Color.White else textColor
-                    ),
-                    elevation = ButtonDefaults.elevation(0.dp)
-                ) {
-                    Text(
-                        text = "Engellenenler (${blockedIps.size})",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = { scanNetwork() },
+                        enabled = !isScanning,
+                        colors = ButtonDefaults.buttonColors(
+                            backgroundColor = emeraldDark,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        if (isScanning) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Tara",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(text = "Tara", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            Box(modifier = Modifier.weight(1f)) {
-                if (displayedDevices.isEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
+            // Sekme Çubuğu
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    0 to "Cihazlar (${devices.size})",
+                    1 to "AI Komut",
+                    2 to "Yüzey & Keşif"
+                ).forEach { (idx, title) ->
+                    val selected = selectedTab == idx
+                    Button(
+                        onClick = { selectedTab = idx },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, if (selected) emerald else goldBorder),
+                        colors = ButtonDefaults.buttonColors(
+                            backgroundColor = if (selected) emeraldDark else cardBg,
+                            contentColor = if (selected) Color.White else textColor
+                        ),
+                        contentPadding = PaddingValues(horizontal = 4.dp),
+                        elevation = ButtonDefaults.elevation(0.dp)
                     ) {
                         Text(
-                            text = "Listelenecek cihaz yok.",
-                            fontSize = 14.sp,
-                            color = subTextColor
+                            text = title,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                } else {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(displayedDevices, key = { it.ip }) { device ->
-                            val ip = device.ip
-                            val mac = device.mac
-                            val macKey = mac.uppercase()
-                            val isBlocked = blockedIps.contains(ip)
-                            val isMitmActive = activeMitmIps.contains(ip)
-                            val isProtected = device.isSelf || device.isGateway
-                            val customName = deviceNames[macKey]
+                }
+            }
 
-                            Card(
-                                shape = RoundedCornerShape(16.dp),
-                                backgroundColor = cardBg,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isMitmActive) emerald else goldBorder
-                                ),
-                                elevation = 0.dp,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = device.isGateway) {
-                                        val uri = Uri.parse("http://$ip")
-                                        try {
-                                            val chromeIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-                                                setPackage("com.android.chrome")
-                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            }
-                                            context.startActivity(chromeIntent)
-                                        } catch (_: Exception) {
-                                            try {
-                                                context.startActivity(
-                                                    Intent(Intent.ACTION_VIEW, uri).apply {
-                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                    }
-                                                )
-                                            } catch (_: Exception) {
-                                                Toast.makeText(
-                                                    context,
-                                                    "Modem arayüzü açılamadı: $ip",
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                            }
-                                        }
-                                    }
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // İçerik Alanı
+            when (selectedTab) {
+                0 -> {
+                    if (devices.isEmpty()) {
+                        Box(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Henüz cihaz listesi yok. Sağ üstteki 'Tara' butonuna bas.",
+                                fontSize = 13.sp,
+                                color = subTextColor
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(devices, key = { it.ip }) { dev ->
+                                val isBlocked = blockedDevices.contains(dev.ip)
+                                val displayName = customNames[dev.mac.uppercase(Locale.ROOT)]
+                                    ?: dev.hostName
+                                    ?: dev.vendor
+                                    ?: "Ağ Cihazı"
+                                val activeApps = blockedAppsByIp[dev.ip] ?: emptySet()
+                                val bwLimit = bandwidthByIp[dev.ip]
+
+                                Card(
+                                    shape = RoundedCornerShape(12.dp),
+                                    backgroundColor = cardBg,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isBlocked) dangerRed else goldBorder.copy(alpha = 0.8f)
+                                    ),
+                                    elevation = 0.dp,
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(10.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    when {
-                                                        isBlocked -> dangerRed
-                                                        isProtected -> goldIcon
-                                                        else -> emerald
-                                                    }
-                                                )
-                                        )
-                                        Spacer(modifier = Modifier.width(10.dp))
-
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            val displayTitle = when {
-                                                !customName.isNullOrBlank() -> customName
-                                                !device.hostName.isNullOrBlank() -> device.hostName
-                                                !device.vendor.isNullOrBlank() -> "${device.vendor} Cihazı"
-                                                else -> "Bilinmeyen Cihaz"
-                                            }
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = displayTitle,
-                                                    fontSize = 15.sp,
+                                                    text = displayName,
+                                                    fontSize = 14.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     color = textColor,
                                                     maxLines = 1,
-                                                    softWrap = false
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Icon(
-                                                    imageVector = Icons.Default.Edit,
-                                                    contentDescription = "İsim Düzenle",
-                                                    tint = goldIcon,
-                                                    modifier = Modifier
-                                                        .size(16.dp)
-                                                        .clickable {
-                                                            editingMac = macKey
-                                                            editingNameInput = customName ?: ""
-                                                        }
+                                                Text(
+                                                    text = "${dev.ip} • ${dev.mac}",
+                                                    fontSize = 11.sp,
+                                                    color = subTextColor,
+                                                    fontFamily = FontFamily.Monospace
                                                 )
                                             }
-                                            Text(
-                                                text = "IP: $ip",
-                                                fontSize = 12.sp,
-                                                color = subTextColor,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                            Text(
-                                                text = "MAC: $mac" + if (device.state.isNotBlank()) " • ${device.state}" else "",
-                                                fontSize = 11.sp,
-                                                color = subTextColor,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                            if (device.isGateway) {
-                                                Text(
-                                                    text = "◆ Modem (Gateway) • Korumalı (Chrome'da açmak için dokun)",
-                                                    fontSize = 11.sp,
-                                                    color = goldIcon,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                            } else if (device.isSelf) {
-                                                Text(
-                                                    text = "◆ Bu Cihaz • Korumalı",
-                                                    fontSize = 11.sp,
-                                                    color = goldIcon,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                            } else if (isMitmActive) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            if (isBlocked) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = dangerRed.copy(alpha = 0.2f)
                                                 ) {
                                                     Text(
-                                                        text = "● ARP/MITM Aktif",
-                                                        fontSize = 11.sp,
-                                                        color = emerald,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        softWrap = false
-                                                    )
-                                                    Text(
-                                                        text = "[Canlı Monitör]",
-                                                        fontSize = 11.sp,
-                                                        color = goldIcon,
+                                                        text = "KESİLDİ",
+                                                        fontSize = 10.sp,
                                                         fontWeight = FontWeight.Bold,
-                                                        softWrap = false,
-                                                        modifier = Modifier.clickable {
-                                                            monitorTargetIp = ip
-                                                            trafficEntries = networkManager.getTrafficEntries(ip)
+                                                        color = dangerRed,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            } else if (bwLimit != null && bwLimit > 0) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = emerald.copy(alpha = 0.2f)
+                                                ) {
+                                                    Text(
+                                                        text = "$bwLimit KB/s",
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = emerald,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        if (activeApps.isNotEmpty()) {
+                                            Text(
+                                                text = "Engelli: ${activeApps.joinToString { it.displayName }}",
+                                                fontSize = 11.sp,
+                                                color = dangerRed
+                                            )
+                                        }
+
+                                        if (!dev.isSelf && !dev.isGateway) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Button(
+                                                    onClick = {
+                                                        scope.launch {
+                                                            if (isBlocked) {
+                                                                withContext(Dispatchers.IO) {
+                                                                    networkManager.unblockDevice(dev.ip)
+                                                                }
+                                                                blockedDevices = blockedDevices - dev.ip
+                                                                statusMessage = "Engel kaldırıldı: ${dev.ip}"
+                                                            } else {
+                                                                val (_, msg) = withContext(Dispatchers.IO) {
+                                                                    networkManager.blockDevice(context, dev.ip)
+                                                                }
+                                                                blockedDevices = blockedDevices + dev.ip
+                                                                statusMessage = msg
+                                                            }
                                                         }
+                                                    },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(34.dp),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        backgroundColor = if (isBlocked) emeraldDark else dangerRed,
+                                                        contentColor = Color.White
+                                                    ),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    contentPadding = PaddingValues(0.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (isBlocked) "İnterneti Aç" else "Kes",
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+
+                                                Button(
+                                                    onClick = {
+                                                        scope.launch {
+                                                            val (ok, msg) = withContext(Dispatchers.IO) {
+                                                                val arp = networkManager.startArpSpoof(context, dev.ip)
+                                                                if (arp.first) {
+                                                                    networkManager.startTrafficMonitor(context, dev.ip)
+                                                                } else {
+                                                                    arp
+                                                                }
+                                                            }
+                                                            statusMessage = msg
+                                                            if (ok) {
+                                                                selectedMonitorIp = dev.ip
+                                                            } else {
+                                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        }
+                                                    },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(34.dp),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        backgroundColor = emeraldDark,
+                                                        contentColor = Color.White
+                                                    ),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    contentPadding = PaddingValues(0.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Monitör",
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.SemiBold
                                                     )
                                                 }
                                             }
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
 
-                                    if (!isProtected) {
+                1 -> {
+                    Column(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            reverseLayout = true,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(aiMessages) { msg ->
+                                val isUser = msg.startsWith("›")
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isUser) emeraldDark.copy(alpha = 0.3f) else cardBg,
+                                    border = BorderStroke(1.dp, if (isUser) emerald else goldBorder.copy(alpha = 0.6f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = msg,
+                                        fontSize = 12.sp,
+                                        color = textColor,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = aiInput,
+                                onValueChange = { aiInput = it },
+                                placeholder = {
+                                    Text(
+                                        "Örn: 10.150.176.3 youtube kes",
+                                        fontSize = 12.sp,
+                                        color = subTextColor
+                                    )
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = TextFieldDefaults.outlinedTextFieldColors(
+                                    textColor = textColor,
+                                    backgroundColor = cardBg,
+                                    focusedBorderColor = emerald,
+                                    unfocusedBorderColor = goldBorder,
+                                    cursorColor = emerald
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { executeAiCommand(aiInput) },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(emeraldDark)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Send,
+                                    contentDescription = "Gönder",
+                                    tint = Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+
+                2 -> {
+                    val targets = devices.filter { !it.isSelf && !it.isGateway }
+                    if (targets.isEmpty()) {
+                        Box(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Yüzey taraması için önce cihazları tara.",
+                                fontSize = 13.sp,
+                                color = subTextColor
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(targets, key = { it.ip }) { dev ->
+                                val result = surfaceResults[dev.ip]
+                                Card(
+                                    shape = RoundedCornerShape(12.dp),
+                                    backgroundColor = cardBg,
+                                    border = BorderStroke(1.dp, goldBorder.copy(alpha = 0.8f)),
+                                    elevation = 0.dp,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            if (isMitmActive) {
-                                                Button(
-                                                    onClick = {
-                                                        monitorTargetIp = ip
-                                                        trafficEntries = networkManager.getTrafficEntries(ip)
-                                                    },
-                                                    modifier = Modifier.weight(1f),
-                                                    shape = RoundedCornerShape(10.dp),
-                                                    colors = ButtonDefaults.buttonColors(
-                                                        backgroundColor = emerald,
-                                                        contentColor = Color(0xFF061A12)
-                                                    ),
-                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                                                    elevation = ButtonDefaults.elevation(0.dp)
-                                                ) {
-                                                    Text("Panel", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                                                }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = dev.hostName ?: dev.vendor ?: dev.ip,
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = textColor
+                                                )
+                                                Text(
+                                                    text = dev.ip,
+                                                    fontSize = 11.sp,
+                                                    color = subTextColor,
+                                                    fontFamily = FontFamily.Monospace
+                                                )
                                             }
-
                                             Button(
                                                 onClick = {
-                                                    scope.launch(Dispatchers.IO) {
-                                                        if (isMitmActive) {
-                                                            networkManager.stopArpSpoof(ip)
-                                                            withContext(Dispatchers.Main) {
-                                                                activeMitmIps = activeMitmIps - ip
-                                                                if (monitorTargetIp == ip) monitorTargetIp = null
-                                                                refreshLogs()
-                                                                Toast.makeText(context, "ARP durduruldu: $ip", Toast.LENGTH_SHORT).show()
-                                                            }
-                                                        } else {
-                                                            val (ok, msg) = networkManager.startArpSpoof(context, ip, interfaceName)
-                                                            withContext(Dispatchers.Main) {
-                                                                if (ok) {
-                                                                    activeMitmIps = activeMitmIps + ip
-                                                                    networkManager.startTrafficMonitor(context, ip, interfaceName)
-                                                                    monitorTargetIp = ip
-                                                                }
-                                                                refreshLogs()
-                                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                                            }
+                                                    scope.launch {
+                                                        statusMessage = "Yüzey taranıyor: ${dev.ip}..."
+                                                        val res = withContext(Dispatchers.IO) {
+                                                            networkManager.scanDeviceSurface(dev.ip)
                                                         }
+                                                        surfaceResults = surfaceResults + (dev.ip to res)
+                                                        statusMessage = "Tarama bitti: ${dev.ip} (${res.findings.size} port)"
                                                     }
                                                 },
-                                                modifier = Modifier.weight(1f),
-                                                shape = RoundedCornerShape(10.dp),
                                                 colors = ButtonDefaults.buttonColors(
-                                                    backgroundColor = if (isMitmActive) goldIcon else emeraldDark,
-                                                    contentColor = if (isMitmActive) Color.Black else Color.White
-                                                ),
-                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                                                elevation = ButtonDefaults.elevation(0.dp)
-                                            ) {
-                                                Text(if (isMitmActive) "Durdur" else "MITM", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                                            }
-
-                                            Button(
-                                                onClick = {
-                                                    scope.launch(Dispatchers.IO) {
-                                                        if (isBlocked) {
-                                                            val ok = networkManager.unblockDevice(ip)
-                                                            networkManager.stopArpSpoof(ip)
-                                                            withContext(Dispatchers.Main) {
-                                                                if (ok) {
-                                                                    blockedIps = blockedIps - ip
-                                                                    activeMitmIps = activeMitmIps - ip
-                                                                    if (monitorTargetIp == ip) monitorTargetIp = null
-                                                                }
-                                                                refreshLogs()
-                                                                Toast.makeText(context, if (ok) "Cihaz açıldı: $ip" else "Açılamadı", Toast.LENGTH_SHORT).show()
-                                                            }
-                                                        } else {
-                                                            val (ok, msg) = networkManager.blockDevice(context, ip, interfaceName)
-                                                            withContext(Dispatchers.Main) {
-                                                                if (ok) {
-                                                                    blockedIps = blockedIps + ip
-                                                                    activeMitmIps = activeMitmIps + ip
-                                                                }
-                                                                refreshLogs()
-                                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                                            }
-                                                        }
-                                                    }
-                                                },
-                                                modifier = Modifier.weight(1f),
-                                                shape = RoundedCornerShape(10.dp),
-                                                colors = ButtonDefaults.buttonColors(
-                                                    backgroundColor = if (isBlocked) emerald else dangerRed,
+                                                    backgroundColor = emeraldDark,
                                                     contentColor = Color.White
                                                 ),
-                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                                                elevation = ButtonDefaults.elevation(0.dp)
+                                                shape = RoundedCornerShape(8.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(34.dp)
                                             ) {
-                                                Text(if (isBlocked) "Aç" else "Kes", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                                Text("Port Tara", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                             }
+                                        }
 
-                                            Button(
-                                                onClick = {
-                                                    surfaceTargetDevice = device
-                                                    surfaceScanResult = null
-                                                    isSurfaceScanning = true
-                                                    scope.launch(Dispatchers.IO) {
-                                                        val res = networkManager.scanDeviceSurface(ip)
-                                                        withContext(Dispatchers.Main) {
-                                                            surfaceScanResult = res
-                                                            isSurfaceScanning = false
-                                                            refreshLogs()
-                                                        }
-                                                    }
+                                        if (result != null) {
+                                            Text(
+                                                text = "Sınıf: ${result.deviceClass} • Risk: ${result.riskLevel} • ${result.findings.size} açık port",
+                                                fontSize = 11.sp,
+                                                color = when (result.riskLevel) {
+                                                    "Yüksek" -> dangerRed
+                                                    "Orta" -> goldIcon
+                                                    else -> emerald
                                                 },
-                                                modifier = Modifier.weight(1f),
-                                                shape = RoundedCornerShape(10.dp),
-                                                colors = ButtonDefaults.buttonColors(backgroundColor = cardBg, contentColor = goldIcon),
-                                                border = BorderStroke(1.dp, goldBorder),
-                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                                                elevation = ButtonDefaults.elevation(0.dp)
-                                            ) {
-                                                Text("Yüzey", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            result.findings.forEach { f ->
+                                                Text(
+                                                    text = "• ${f.port} (${f.service})${if (f.banner.isNotBlank()) " — ${f.banner}" else ""}",
+                                                    fontSize = 11.sp,
+                                                    color = subTextColor,
+                                                    fontFamily = FontFamily.Monospace
+                                                )
                                             }
                                         }
                                     }
@@ -835,239 +905,56 @@ fun NetManagerApp(networkManager: NetworkManager = remember { NetworkManager() }
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Button(
-                onClick = {
-                    scope.launch(Dispatchers.IO) {
-                        blockedIps.forEach { networkManager.unblockDevice(it) }
-                        networkManager.stopArpSpoof(null)
-                        bridge.rollbackAllSafe()
-                        withContext(Dispatchers.Main) {
-                            blockedIps = emptySet()
-                            activeMitmIps = emptySet()
-                            monitorTargetIp = null
-                            seismographFrame = null
-                            refreshLogs()
-                            Toast.makeText(context, "Tüm engeller sıfırlandı.", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                },
-                enabled = blockedIps.isNotEmpty() || activeMitmIps.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth().height(46.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    backgroundColor = cardBg,
-                    contentColor = textColor,
-                    disabledBackgroundColor = if (isDarkTheme) Color(0xFF1A221E) else Color(0xFFE5EAE7),
-                    disabledContentColor = subTextColor
-                ),
-                elevation = ButtonDefaults.elevation(0.dp)
-            ) {
-                Text("Tüm Engelleri Sıfırla", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            }
         }
-    }
-
-    if (monitorTargetIp != null) {
-        val target = monitorTargetIp!!
-        MonitorDashboardScreen(
-            targetIp = target,
-            trafficEntries = trafficEntries,
-            isDarkTheme = isDarkTheme,
-            isMonitorAlive = monitorAlive,
-            seismographFrame = seismographFrame,
-            windowSeconds = seismographWindowSeconds,
-            onWindowChange = { seismographWindowSeconds = it },
-            onRefresh = {
-                scope.launch(Dispatchers.IO) {
-                    val fresh = networkManager.getTrafficEntries(target)
-                    val alive = networkManager.isMonitorActive(target)
-                    withContext(Dispatchers.Main) {
-                        trafficEntries = fresh
-                        monitorAlive = alive
-                        Toast.makeText(context, "Akış yenilendi", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            },
-            onShareReport = {
-                scope.launch(Dispatchers.IO) {
-                    val report = networkManager.exportSessionReport(target)
-                    withContext(Dispatchers.Main) {
-                        val intent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, "NetManager Raporu - $target")
-                            putExtra(Intent.EXTRA_TEXT, report)
-                        }
-                        context.startActivity(Intent.createChooser(intent, "Oturum Raporunu Paylaş"))
-                    }
-                }
-            },
-            onClear = {
-                networkManager.clearTrafficEntries(target)
-                trafficEntries = emptyList()
-            },
-            onBack = { monitorTargetIp = null }
-        )
     }
 
     if (showLogsDialog) {
         AlertDialog(
             onDismissRequest = { showLogsDialog = false },
             backgroundColor = cardBg,
-            title = { Text("İşlem Kayıtları (Log)", color = emerald, fontWeight = FontWeight.Bold) },
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Sistem Logları", color = textColor, fontWeight = FontWeight.Bold)
+                    IconButton(onClick = { showLogsDialog = false }) {
+                        Icon(Icons.Default.Close, contentDescription = "Kapat", tint = goldIcon)
+                    }
+                }
+            },
             text = {
-                Box(modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 320.dp)) {
-                    if (logEntries.isEmpty()) {
-                        Text("Henüz kayıt yok.", color = subTextColor, fontSize = 13.sp)
+                val logs = networkManager.logs
+                Box(modifier = Modifier.heightIn(max = 320.dp)) {
+                    if (logs.isEmpty()) {
+                        Text("Henüz log yok.", color = subTextColor, fontSize = 12.sp)
                     } else {
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(logEntries) { entry ->
-                                Text(entry, color = textColor, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            items(logs) { line ->
+                                Text(
+                                    text = line,
+                                    color = subTextColor,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
                             }
                         }
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { showLogsDialog = false }) { Text("Kapat", color = emerald, fontWeight = FontWeight.Bold) } },
-            dismissButton = { TextButton(onClick = { networkManager.clearLogs(); refreshLogs() }) { Text("Temizle", color = subTextColor) } }
-        )
-    }
-
-    if (showSettingsDialog) {
-        AlertDialog(
-            onDismissRequest = { showSettingsDialog = false },
-            backgroundColor = cardBg,
-            title = { Text("Ayarlar", color = goldIcon, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                        Text("Gece Modu", color = textColor)
-                        Switch(isDarkTheme, { isDarkTheme = it; prefs.edit().putBoolean("dark_theme", it).apply() }, colors = SwitchDefaults.colors(checkedThumbColor = emerald))
-                    }
-                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                        Text("IPv6 Adreslerini Gizle", color = textColor)
-                        Switch(hideIpv6, { hideIpv6 = it; prefs.edit().putBoolean("hide_ipv6", it).apply() }, colors = SwitchDefaults.colors(checkedThumbColor = emerald))
-                    }
-                    OutlinedTextField(
-                        value = interfaceName,
-                        onValueChange = { interfaceName = it.trim(); prefs.edit().putString("iface", interfaceName).apply() },
-                        label = { Text("Ağ Arayüzü (Örn: wlan0)", color = subTextColor) },
-                        singleLine = true,
-                        colors = TextFieldDefaults.outlinedTextFieldColors(textColor = textColor, focusedBorderColor = emerald, unfocusedBorderColor = goldBorder)
-                    )
-                }
-            },
-            confirmButton = { TextButton(onClick = { showSettingsDialog = false }) { Text("Kapat", color = emerald, fontWeight = FontWeight.Bold) } }
-        )
-    }
-
-    if (editingMac != null) {
-        val targetMac = editingMac!!
-        AlertDialog(
-            onDismissRequest = { editingMac = null },
-            backgroundColor = cardBg,
-            title = { Text("Cihaza İsim Ver", color = goldIcon, fontWeight = FontWeight.Bold) },
-            text = {
-                OutlinedTextField(
-                    value = editingNameInput,
-                    onValueChange = { editingNameInput = it },
-                    label = { Text("Cihaz Adı (Örn: TV, Laptop)", color = subTextColor) },
-                    singleLine = true,
-                    colors = TextFieldDefaults.outlinedTextFieldColors(textColor = textColor, focusedBorderColor = emerald, unfocusedBorderColor = goldBorder)
-                )
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val trimmed = editingNameInput.trim()
-                    if (trimmed.isEmpty()) {
-                        labelStore.remove(targetMac)
-                        deviceNames = deviceNames - targetMac
-                    } else {
-                        labelStore.saveManual(targetMac, trimmed)
-                        deviceNames = deviceNames + (targetMac to trimmed)
-                    }
-                    editingMac = null
-                }) { Text("Kaydet", color = emerald, fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = { TextButton(onClick = { editingMac = null }) { Text("İptal", color = subTextColor) } }
-        )
-    }
-
-    if (surfaceTargetDevice != null) {
-        val targetDev = surfaceTargetDevice!!
-        val res = surfaceScanResult
-        AlertDialog(
-            onDismissRequest = { if (!isSurfaceScanning) { surfaceTargetDevice = null; surfaceScanResult = null } },
-            backgroundColor = cardBg,
-            title = {
-                Column {
-                    Text("Yüzey & Keşif • ${targetDev.ip}", color = emerald, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                    if (res != null) {
-                        Text("${res.deviceClass} • Risk: ${res.riskLevel} (${res.scannedAt})", color = goldIcon, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                    networkManager.clearLogs()
+                    showLogsDialog = false
+                }) {
+                    Text("Temizle", color = dangerRed)
                 }
             },
-            text = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp)
-                        .heightIn(min = 120.dp, max = 320.dp)
-                ) {
-                    if (isSurfaceScanning) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 20.dp),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            CircularProgressIndicator(color = emerald)
-                            Spacer(Modifier.height(12.dp))
-                            Text(
-                                "Port, banner ve RTSP taranıyor...",
-                                color = subTextColor,
-                                fontSize = 13.sp
-                            )
-                        }
-                    } else if (res == null || res.findings.isEmpty()) {
-                        Text("Açık servis veya kamera portu bulunamadı.", color = subTextColor, fontSize = 13.sp)
-                    } else {
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(res.findings, key = { it.port }) { finding ->
-                                Card(
-                                    backgroundColor = bgColor,
-                                    border = BorderStroke(1.dp, if (finding.isCameraStream) emerald else goldBorder),
-                                    shape = RoundedCornerShape(10.dp),
-                                    elevation = 0.dp,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(Modifier.padding(10.dp)) {
-                                        Text("Port ${finding.port} • ${finding.service}", color = if (finding.isCameraStream) emerald else textColor, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                        if (finding.banner.isNotBlank()) Text(finding.banner, color = subTextColor, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                                        if (finding.isCameraStream) Text("RTSP: rtsp://${targetDev.ip}:${finding.port}/", color = goldIcon, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { surfaceTargetDevice = null; surfaceScanResult = null }) { Text("Kapat", color = emerald, fontWeight = FontWeight.Bold) } },
             dismissButton = {
-                TextButton(
-                    enabled = !isSurfaceScanning,
-                    onClick = {
-                        isSurfaceScanning = true
-                        surfaceScanResult = null
-                        scope.launch(Dispatchers.IO) {
-                            val fresh = networkManager.scanDeviceSurface(targetDev.ip)
-                            withContext(Dispatchers.Main) { surfaceScanResult = fresh; isSurfaceScanning = false; refreshLogs() }
-                        }
-                    }
-                ) { Text("Tekrar Tara", color = goldIcon) }
+                TextButton(onClick = { showLogsDialog = false }) {
+                    Text("Kapat", color = emerald)
+                }
             }
         )
     }
