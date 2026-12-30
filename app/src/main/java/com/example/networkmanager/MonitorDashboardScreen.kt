@@ -299,7 +299,7 @@ fun MonitorDashboardScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(10.dp),
+                        modifier = Modifier.padding(vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (onToggleAppBlock != null) {
@@ -307,13 +307,15 @@ fun MonitorDashboardScreen(
                                 text = "Uygulama Kesici (Diğer internet açık kalır)",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = goldIcon
+                                color = goldIcon,
+                                modifier = Modifier.padding(horizontal = 10.dp)
                             )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 AppBlockProfile.values().forEach { profile ->
                                     val isBlocked = blockedApps.contains(profile)
@@ -327,12 +329,12 @@ fun MonitorDashboardScreen(
                                     ) {
                                         Text(
                                             text = if (isBlocked) "✕ ${profile.displayName}" else profile.displayName,
-                                            fontSize = 11.sp,
+                                            fontSize = 10.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = if (isBlocked) dangerRed else textColor,
                                             maxLines = 1,
                                             softWrap = false,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp)
                                         )
                                     }
                                 }
@@ -344,13 +346,15 @@ fun MonitorDashboardScreen(
                                 text = "Hız Sınırı (tc): ${currentBandwidthLimitKbps?.takeIf { it > 0 }?.let { "$it KB/s" } ?: "Limitsiz"}",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = emerald
+                                color = emerald,
+                                modifier = Modifier.padding(horizontal = 10.dp)
                             )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 listOf(0 to "Limitsiz", 50 to "50 KB/s", 150 to "150 KB/s", 250 to "250 KB/s", 500 to "500 KB/s").forEach { (kbps, label) ->
                                     val active = (currentBandwidthLimitKbps ?: 0) == kbps
@@ -364,12 +368,12 @@ fun MonitorDashboardScreen(
                                     ) {
                                         Text(
                                             text = label,
-                                            fontSize = 11.sp,
+                                            fontSize = 10.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = if (active) Color.White else subTextColor,
                                             maxLines = 1,
                                             softWrap = false,
-                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
                                         )
                                     }
                                 }
