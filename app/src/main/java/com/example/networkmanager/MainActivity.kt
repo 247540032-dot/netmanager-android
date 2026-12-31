@@ -1,7 +1,9 @@
 package com.example.networkmanager
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.webkit.WebChromeClient
@@ -10,7 +12,9 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -38,11 +42,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import com.example.networkmanager.core.IntentAction
 import com.example.networkmanager.core.IntentEngine
 import com.example.networkmanager.core.RadarEngine
 import com.example.networkmanager.core.RadarSensitivity
 import com.example.networkmanager.core.RadarSnapshot
+import com.example.networkmanager.core.RadarTargetNode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -89,6 +95,28 @@ fun NetManagerApp() {
         mutableStateOf(RadarSnapshot(sensitivity = RadarSensitivity.MEDIUM))
     }
 
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val ok = radarEngine.setAcousticEnabled(true)
+            if (!ok) {
+                Toast.makeText(context, "Mikrofon başlatılamadı.", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Ses Radarı aktif.", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            Toast.makeText(context, "Ses Radarı için mikrofon izni gerekli.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Uygulama kapanırken mikrofonu serbest bırak
+    DisposableEffect(Unit) {
+        onDispose {
+            radarEngine.release()
+        }
+    }
+
     var aiInput by remember { mutableStateOf("") }
     var aiMessages by remember {
         mutableStateOf(
@@ -123,15 +151,40 @@ fun NetManagerApp() {
         }
     }
 
-    // Wi-Fi Radar sekmesi açıkken yüksek frekanslı RSSI + Ping ölçümü yap
-    LaunchedEffect(selectedTab, radarSensitivity, gatewayInfo?.gatewayIp) {
+    // Wi-Fi Radar sekmesi açıkken çoklu referans + 60 sn ısı haritası + akustik ölçüm
+    LaunchedEffect(selectedTab, radarSensitivity, gatewayInfo?.gatewayIp, devices) {
         if (selectedTab != 3) return@LaunchedEffect
-        val targetIp = gatewayInfo?.gatewayIp
+        val gwIp = gatewayInfo?.gatewayIp
             ?: devices.firstOrNull { it.isGateway }?.ip
             ?: "192.168.1.1"
+        val nodes = buildList {
+            add(
+                RadarTargetNode(
+                    ip = gwIp,
+                    label = gatewayInfo?.ssid?.takeIf { it.isNotBlank() } ?: "Modem",
+                    isGateway = true
+                )
+            )
+            devices.filter { !it.isSelf && !it.isGateway && it.ip != gwIp }
+                .take(3)
+                .forEach { dev ->
+                    val name = customNames[dev.mac.uppercase(Locale.ROOT)]
+                        ?.takeIf { it.isNotBlank() }
+                        ?: dev.hostName?.takeIf { it.isNotBlank() }
+                        ?: dev.vendor?.takeIf { it.isNotBlank() }
+                        ?: dev.ip.substringAfterLast('.')
+                    add(
+                        RadarTargetNode(
+                            ip = dev.ip,
+                            label = name,
+                            isGateway = false
+                        )
+                    )
+                }
+        }
         while (selectedTab == 3) {
-            val snap = radarEngine.sample(
-                targetIp = targetIp,
+            val snap = radarEngine.sampleMulti(
+                nodes = nodes,
                 sensitivity = radarSensitivity
             )
             radarSnapshot = snap
@@ -691,7 +744,6 @@ fun NetManagerApp() {
                                 val bwLimit = bandwidthByIp[dev.ip]
 
                                 if (dev.isGateway) {
-                                    // Zenginleştirilmiş Modem (Ağ Geçidi) Kartı
                                     val gwPing = gatewayInfo?.gatewayPingMs
                                     val netPing = gatewayInfo?.internetPingMs
                                     val pingColor = when {
@@ -748,7 +800,6 @@ fun NetManagerApp() {
                                                 }
                                             }
 
-                                            // Kısa Ağ Özeti (SSID / Hız / Sinyal / Dış Ping)
                                             val summaryParts = buildList {
                                                 gatewayInfo?.ssid?.let { add(it) }
                                                 gatewayInfo?.linkSpeedMbps?.let { add("$it Mbps") }
@@ -1242,11 +1293,33 @@ fun NetManagerApp() {
                                 targetIp = gwIp,
                                 isCalibrating = true,
                                 calibrationProgress = 0f,
-                                sensitivity = radarSensitivity
+                                sensitivity = radarSensitivity,
+                                acoustic = radarSnapshot.acoustic
                             )
                         },
                         onSensitivityChange = { newSens ->
                             radarSensitivity = newSens
+                        },
+                        onToggleAcoustic = { enable ->
+                            if (!enable) {
+                                radarEngine.setAcousticEnabled(false)
+                                radarSnapshot = radarSnapshot.copy(
+                                    acoustic = radarSnapshot.acoustic.copy(enabled = false)
+                                )
+                            } else {
+                                val hasPerm = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasPerm) {
+                                    val ok = radarEngine.setAcousticEnabled(true)
+                                    if (!ok) {
+                                        Toast.makeText(context, "Mikrofon başlatılamadı.", Toast.LENGTH_SHORT).show()
+                                    }
+                                } else {
+                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            }
                         },
                         modifier = Modifier.weight(1f)
                     )
