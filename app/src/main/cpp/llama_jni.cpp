@@ -42,14 +42,51 @@ namespace {
 
     std::string token_to_piece(const llama_vocab* vocab, llama_token token) {
         char buf[256];
-        int32_t n = llama_token_to_piece(vocab, token, buf, sizeof(buf), 0, true);
+        int32_t n = llama_token_to_piece(vocab, token, buf, sizeof(buf), 0, false);
         if (n < 0) {
             std::vector<char> large_buf(-n);
-            n = llama_token_to_piece(vocab, token, large_buf.data(), large_buf.size(), 0, true);
+            n = llama_token_to_piece(vocab, token, large_buf.data(), large_buf.size(), 0, false);
             if (n < 0) return "";
             return std::string(large_buf.data(), n);
         }
         return std::string(buf, n);
+    }
+
+    void trim_stop_strings(std::string& text) {
+        const char* stops[] = {
+            "<|im_end|>",
+            "<|endoftext|>",
+            "<|im_start|>",
+            "</s>",
+            "\nKullanıcı:",
+            "\nUser:"
+        };
+        for (const char* s : stops) {
+            size_t pos = text.find(s);
+            if (pos != std::string::npos) {
+                text.erase(pos);
+            }
+        }
+        while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) {
+            text.pop_back();
+        }
+    }
+
+    bool has_stop_string(const std::string& text) {
+        const char* stops[] = {
+            "<|im_end|>",
+            "<|endoftext|>",
+            "<|im_start|>",
+            "</s>",
+            "\nKullanıcı:",
+            "\nUser:"
+        };
+        for (const char* s : stops) {
+            if (text.find(s) != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
     }
 }
 
@@ -86,9 +123,9 @@ Java_com_example_networkmanager_core_LocalAiEngine_nativeLoadModel(
     g_vocab = llama_model_get_vocab(g_model);
 
     llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = nCtx > 256 ? static_cast<uint32_t>(nCtx) : 2048;
+    cparams.n_ctx = nCtx > 256 ? static_cast<uint32_t>(nCtx) : 1024;
     cparams.n_batch = 512;
-    const int safeThreads = std::max(1, std::min(static_cast<int>(nThreads), 8));
+    const int safeThreads = std::max(1, std::min(static_cast<int>(nThreads), 6));
     cparams.n_threads = safeThreads;
     cparams.n_threads_batch = safeThreads;
 
@@ -140,10 +177,10 @@ Java_com_example_networkmanager_core_LocalAiEngine_nativeGenerate(
         return env->NewStringUTF("");
     }
 
-    // Her yeni prompt öncesi KV cache'i temizle (temiz tek-tur yanıt)
+    // Her yeni prompt öncesi KV cache'i temizle
     llama_memory_clear(llama_get_memory(g_ctx), true);
 
-    // Tokenize
+    // Tokenize (parse_special=true: <|im_start|> ve <|im_end|> özel tokenlarını tanı)
     const int32_t maxPromptTokens = static_cast<int32_t>(prompt.size()) + 128;
     std::vector<llama_token> promptTokens(maxPromptTokens);
     const int32_t nPrompt = llama_tokenize(
@@ -174,9 +211,15 @@ Java_com_example_networkmanager_core_LocalAiEngine_nativeGenerate(
         return env->NewStringUTF("HATA: Model cikarimi basarisiz.");
     }
 
-    // Sampler ayarla (düşük sıcaklık = daha tutarlı ve net ağ komutları)
+    // Sampler ayarla: repeat_penalty ile 'Modem: hello' gibi tekrar döngülerini engelle
     auto sparams = llama_sampler_chain_default_params();
     llama_sampler* smpl = llama_sampler_chain_init(sparams);
+    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(
+        64,     // penalty_last_n
+        1.15f,  // penalty_repeat
+        0.0f,   // penalty_freq
+        0.0f    // penalty_present
+    ));
     const float safeTemp = std::max(0.0f, std::min(static_cast<float>(temperature), 1.5f));
     if (safeTemp <= 0.01f) {
         llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
@@ -188,7 +231,7 @@ Java_com_example_networkmanager_core_LocalAiEngine_nativeGenerate(
     }
 
     std::string output;
-    const int limitTokens = std::max(16, std::min(static_cast<int>(maxTokens), 1024));
+    const int limitTokens = std::max(16, std::min(static_cast<int>(maxTokens), 256));
     int nGenerated = 0;
 
     while (nGenerated < limitTokens) {
@@ -201,6 +244,10 @@ Java_com_example_networkmanager_core_LocalAiEngine_nativeGenerate(
         output += piece;
         nGenerated++;
 
+        if (has_stop_string(output)) {
+            break;
+        }
+
         llama_token single = nextToken;
         batch = llama_batch_get_one(&single, 1);
         if (llama_decode(g_ctx, batch) != 0) {
@@ -210,5 +257,6 @@ Java_com_example_networkmanager_core_LocalAiEngine_nativeGenerate(
     }
 
     llama_sampler_free(smpl);
+    trim_stop_strings(output);
     return env->NewStringUTF(output.c_str());
 }
