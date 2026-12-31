@@ -358,29 +358,60 @@ fun NetManagerApp() {
             surfaceResults = surfaceResults
         )
 
-        // Bilinmeyen/serbest metin geldiyse ve yerel AI modeli hazırsa doğrudan modele sor
+        // Bilinmeyen/serbest metin geldiyse ve yerel AI modeli hazırsa canlı akışla (streaming) yanıtla
         if (parsed.action == IntentAction.UNKNOWN && localAiState.status == LocalAiStatus.READY) {
-            aiMessages = listOf("› $trimmed", "⏳ Yerel AI düşünüyor...") + aiMessages.take(28)
+            val placeholder = "⏳ ..."
+            // reverseLayout = true olduğu için en yeni mesaj index 0 (asistan), index 1 (kullanıcı)
+            aiMessages = listOf(placeholder, "› $trimmed") + aiMessages.take(28)
             scope.launch {
-                val deviceSummary = if (devices.isEmpty()) {
-                    "Bağlı cihaz listesi henüz taranmadı."
+                val lower = trimmed.lowercase(Locale("tr", "TR"))
+                val isNetworkQuestion = listOf(
+                    "ağ", "ag", "cihaz", "modem", "ip", "mac", "wifi", "wi-fi",
+                    "bağlı", "bagli", "kim", "tarama", "port", "ping", "hız", "hiz"
+                ).any { lower.contains(it) }
+
+                val systemPrompt = if (isNetworkQuestion && devices.isNotEmpty()) {
+                    val deviceList = devices.joinToString(", ") { dev ->
+                        val name = customNames[dev.mac.uppercase(Locale.ROOT)]
+                            ?.takeIf { it.isNotBlank() }
+                            ?: dev.hostName?.takeIf { it.isNotBlank() }
+                            ?: dev.vendor?.takeIf { it.isNotBlank() }
+                            ?: if (dev.isGateway) "Modem" else "Cihaz"
+                        "${dev.ip} ($name)"
+                    }
+                    "Kısa ve doğal Türkçe cevap ver. Bağlı cihazlar: $deviceList"
                 } else {
-                    devices.joinToString(", ") { "${it.ip} (${it.hostName ?: it.vendor ?: "cihaz"})" }
+                    "Kısa ve doğal Türkçe cevap ver."
                 }
-                val prompt = "<|im_start|>system\n" +
-                    "Sen NetManager adlı Android ağ yönetim uygulamasının yardımcı asistanısın. " +
-                    "Kısa, net ve Türkçe yanıt ver.\n" +
-                    "Ağdaki cihazlar: $deviceSummary<|im_end|>\n" +
+
+                val prompt = "<|im_start|>system\n$systemPrompt<|im_end|>\n" +
                     "<|im_start|>user\n$trimmed<|im_end|>\n" +
                     "<|im_start|>assistant\n"
-                val reply = LocalAiEngine.generate(prompt, maxTokens = 128, temperature = 0.3f)
-                val updated = aiMessages.toMutableList()
-                val idx = updated.indexOf("⏳ Yerel AI düşünüyor...")
-                if (idx >= 0) {
-                    updated[idx] = reply.ifBlank { "Yanıt üretilemedi." }
-                    aiMessages = updated
+
+                val reply = LocalAiEngine.generateStream(
+                    prompt = prompt,
+                    maxTokens = 96,
+                    temperature = 0.25f,
+                    onPartialText = { partial ->
+                        val clean = partial.trimStart()
+                        if (clean.isNotEmpty()) {
+                            scope.launch(Dispatchers.Main) {
+                                val list = aiMessages.toMutableList()
+                                if (list.isNotEmpty() && !list[0].startsWith("›")) {
+                                    list[0] = clean
+                                    aiMessages = list
+                                }
+                            }
+                        }
+                    }
+                )
+                val finalClean = reply.ifBlank { "Yanıt üretilemedi." }
+                val list = aiMessages.toMutableList()
+                if (list.isNotEmpty() && !list[0].startsWith("›")) {
+                    list[0] = finalClean
+                    aiMessages = list
                 } else {
-                    aiMessages = listOf(reply.ifBlank { "Yanıt üretilemedi." }) + aiMessages.take(28)
+                    aiMessages = listOf(finalClean) + aiMessages.take(28)
                 }
             }
             return
