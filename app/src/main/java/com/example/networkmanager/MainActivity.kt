@@ -45,6 +45,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.example.networkmanager.core.IntentAction
 import com.example.networkmanager.core.IntentEngine
+import com.example.networkmanager.core.LocalAiEngine
+import com.example.networkmanager.core.LocalAiStatus
 import com.example.networkmanager.core.RadarEngine
 import com.example.networkmanager.core.RadarSensitivity
 import com.example.networkmanager.core.RadarSnapshot
@@ -71,6 +73,8 @@ fun NetManagerApp() {
     val networkManager = remember { NetworkManager() }
     val intentEngine = remember { IntentEngine() }
     val radarEngine = remember { RadarEngine(context) }
+
+    val localAiState by LocalAiEngine.state.collectAsState()
 
     var isDarkTheme by remember { mutableStateOf(true) }
     var isScanning by remember { mutableStateOf(false) }
@@ -110,6 +114,42 @@ fun NetManagerApp() {
         }
     }
 
+    var aiInput by remember { mutableStateOf("") }
+    var aiMessages by remember {
+        mutableStateOf(
+            listOf(
+                "AI Komuta Paneli hazır. Komutlar: 'kimler bağlı', '10.150.176.3 youtube kes 15 dk', 'oyun modu 150 kb', 'hepsini aç'.\nYerel sohbet/analiz için üstten bir .gguf modeli seçebilirsin."
+            )
+        )
+    }
+
+    val modelPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+                // Bazı dosya yöneticileri kalıcı izin vermeyebilir, sorun değil
+            }
+            scope.launch {
+                val ok = LocalAiEngine.importAndLoadModel(context, uri)
+                if (ok) {
+                    val name = LocalAiEngine.state.value.modelName
+                    aiMessages = listOf("✓ Yerel model yüklendi: $name") + aiMessages.take(28)
+                    Toast.makeText(context, "Yerel model hazır: $name", Toast.LENGTH_SHORT).show()
+                } else {
+                    val err = LocalAiEngine.state.value.lastError ?: "Model yüklenemedi."
+                    aiMessages = listOf("⚠ $err") + aiMessages.take(28)
+                    Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
     // Uygulama kapanırken mikrofonu serbest bırak
     DisposableEffect(Unit) {
         onDispose {
@@ -117,19 +157,10 @@ fun NetManagerApp() {
         }
     }
 
-    var aiInput by remember { mutableStateOf("") }
-    var aiMessages by remember {
-        mutableStateOf(
-            listOf(
-                "AI Komuta Paneli hazır. Örnekler: 'kimler bağlı', '10.150.176.3 youtube kes 15 dk', 'oyun modu 150 kb', 'hepsini aç'"
-            )
-        )
-    }
-
     var showLogsDialog by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableStateOf(0) } // 0: Cihazlar, 1: AI Komut, 2: Yüzey & Keşif, 3: Wi-Fi Radar
 
-    // Başlangıçta root kontrolü ve ilk ağ geçidi özeti
+    // Başlangıçta root kontrolü, ağ geçidi özeti ve kayıtlı yerel AI modelini yükle
     LaunchedEffect(Unit) {
         val ok = withContext(Dispatchers.IO) { networkManager.checkRoot() }
         isRootAvailable = ok
@@ -138,6 +169,12 @@ fun NetManagerApp() {
         } else {
             val info = withContext(Dispatchers.IO) { networkManager.getGatewayInfo(context) }
             gatewayInfo = info
+        }
+        if (LocalAiEngine.isNativeReady()) {
+            val (_, savedPath) = LocalAiEngine.getSavedModelInfo(context)
+            if (savedPath.isNotBlank()) {
+                LocalAiEngine.loadSavedModel(context)
+            }
         }
     }
 
@@ -320,6 +357,31 @@ fun NetManagerApp() {
             topTrafficIp = topIp,
             surfaceResults = surfaceResults
         )
+
+        // Bilinmeyen/serbest metin geldiyse ve yerel AI modeli hazırsa doğrudan modele sor
+        if (parsed.action == IntentAction.UNKNOWN && localAiState.status == LocalAiStatus.READY) {
+            aiMessages = listOf("› $trimmed", "⏳ Yerel AI düşünüyor...") + aiMessages.take(28)
+            scope.launch {
+                val deviceSummary = if (devices.isEmpty()) {
+                    "Bağlı cihaz listesi henüz taranmadı."
+                } else {
+                    devices.joinToString(", ") { "${it.ip} (${it.hostName ?: it.vendor ?: "cihaz"})" }
+                }
+                val prompt = "Sen NetManager adlı rootlu Android ağ yönetim uygulamasının çevrimdışı asistanısın. " +
+                    "Kısa, net ve Türkçe yanıt ver.\nAğdaki cihazlar: $deviceSummary\n" +
+                    "Kullanıcı: $trimmed\nAsistan:"
+                val reply = LocalAiEngine.generate(prompt, maxTokens = 256, temperature = 0.2f)
+                val updated = aiMessages.toMutableList()
+                val idx = updated.indexOf("⏳ Yerel AI düşünüyor...")
+                if (idx >= 0) {
+                    updated[idx] = reply.ifBlank { "Yanıt üretilemedi." }
+                    aiMessages = updated
+                } else {
+                    aiMessages = listOf(reply.ifBlank { "Yanıt üretilemedi." }) + aiMessages.take(28)
+                }
+            }
+            return
+        }
 
         aiMessages = listOf("› $trimmed", parsed.replyMessage) + aiMessages.take(28)
 
@@ -1043,6 +1105,73 @@ fun NetManagerApp() {
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        // Yerel AI Model Durum ve Seçim Kartı
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = cardBg,
+                            border = BorderStroke(
+                                1.dp,
+                                when (localAiState.status) {
+                                    LocalAiStatus.READY, LocalAiStatus.GENERATING -> emerald
+                                    LocalAiStatus.ERROR -> dangerRed
+                                    else -> goldBorder.copy(alpha = 0.8f)
+                                }
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    val statusText = when (localAiState.status) {
+                                        LocalAiStatus.READY -> "Yerel AI Hazır"
+                                        LocalAiStatus.LOADING -> "Model Yükleniyor..."
+                                        LocalAiStatus.GENERATING -> "Yanıt Üretiliyor..."
+                                        LocalAiStatus.ERROR -> "Hata"
+                                        LocalAiStatus.UNLOADED -> "Yerel AI Kapalı"
+                                    }
+                                    Text(
+                                        text = statusText,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = when (localAiState.status) {
+                                            LocalAiStatus.READY, LocalAiStatus.GENERATING -> emerald
+                                            LocalAiStatus.ERROR -> dangerRed
+                                            else -> goldIcon
+                                        }
+                                    )
+                                    Text(
+                                        text = localAiState.lastError ?: localAiState.modelName,
+                                        fontSize = 10.sp,
+                                        color = subTextColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Button(
+                                    onClick = { modelPickerLauncher.launch(arrayOf("*/*")) },
+                                    enabled = localAiState.status != LocalAiStatus.LOADING &&
+                                        localAiState.status != LocalAiStatus.GENERATING,
+                                    colors = ButtonDefaults.buttonColors(
+                                        backgroundColor = emeraldDark,
+                                        contentColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(32.dp)
+                                ) {
+                                    Text(
+                                        text = if (localAiState.status == LocalAiStatus.READY) "Model Değiştir" else ".gguf Seç",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+
                         LazyColumn(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                             reverseLayout = true,
@@ -1076,7 +1205,7 @@ fun NetManagerApp() {
                                 onValueChange = { aiInput = it },
                                 placeholder = {
                                     Text(
-                                        "Örn: 10.150.176.3 youtube kes",
+                                        "Örn: 10.150.176.3 youtube kes veya soru sor",
                                         fontSize = 12.sp,
                                         color = subTextColor
                                     )
@@ -1094,6 +1223,7 @@ fun NetManagerApp() {
                             )
                             IconButton(
                                 onClick = { executeAiCommand(aiInput) },
+                                enabled = localAiState.status != LocalAiStatus.GENERATING,
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(CircleShape)
