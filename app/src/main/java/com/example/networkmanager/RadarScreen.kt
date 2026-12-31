@@ -1,5 +1,6 @@
 package com.example.networkmanager
 
+import android.graphics.Paint
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -28,10 +29,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -112,19 +116,16 @@ fun RadarScreen(
                 val dt = if (lastNanos == 0L) 0.0083f else ((nowNanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
                 lastNanos = nowNanos
 
-                // En kısa açısal fark (shortest-path angular interpolation)
                 val diff = (targetHeading - smoothHeading + 540f) % 360f - 180f
                 val headingLerp = (dt * 12f).coerceIn(0.05f, 0.45f)
                 smoothHeading = (smoothHeading + diff * headingLerp + 360f) % 360f
 
-                // Hareket skoru yumuşatma
                 val motionLerp = (dt * 10f).coerceIn(0.05f, 0.40f)
                 smoothMotion += (targetMotion - smoothMotion) * motionLerp
             }
         }
     }
 
-    // Merkezde OnePlus 15 (sen) olacağı için modem ve diğer cihazların tamamı çevrede konumlanır
     val surroundingNodes = snapshot.nodeStatuses
     val iconBg = if (isDarkTheme) Color(0xFF0B110E) else Color(0xFFECF3EF)
 
@@ -134,7 +135,7 @@ fun RadarScreen(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Ana 120 Hz Taktiksel Ego-Centric Pusula & Radar Kartı
+        // Ana 120 Hz Taktiksel Pusula & Radar Kartı
         Card(
             shape = RoundedCornerShape(16.dp),
             backgroundColor = cardBg,
@@ -158,29 +159,44 @@ fun RadarScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(258.dp)
+                        .size(276.dp)
                         .clip(CircleShape)
                         .background(iconBg),
                     contentAlignment = Alignment.Center
                 ) {
-                    Canvas(modifier = Modifier.fillMaxSize().padding(8.dp)) {
+                    Canvas(modifier = Modifier.fillMaxSize().padding(6.dp)) {
                         val w = size.width
                         val h = size.height
                         val center = Offset(w / 2f, h / 2f)
                         val outerRadius = minOf(w, h) / 2f
-                        val radarRadius = outerRadius * 0.88f
+                        val radarRadius = outerRadius * 0.80f
                         val ringColor = if (motionDetected) goldIcon.copy(alpha = 0.28f) else emerald.copy(alpha = 0.22f)
 
-                        // Dış pusula derece çentikleri (0°–360°, telefon döndükçe canlı döner)
+                        // Derece sayıları için metin çizici
+                        val degreePaint = Paint().apply {
+                            isAntiAlias = true
+                            textAlign = Paint.Align.CENTER
+                            textSize = 9.sp.toPx()
+                            color = subTextColor.copy(alpha = 0.90f).toArgb()
+                            typeface = android.graphics.Typeface.MONOSPACE
+                        }
+                        val labelPaint = Paint().apply {
+                            isAntiAlias = true
+                            textAlign = Paint.Align.CENTER
+                            textSize = 9.sp.toPx()
+                            typeface = android.graphics.Typeface.DEFAULT_BOLD
+                        }
+
+                        // Dış pusula derece çentikleri & 30° aralıklı sayılar
                         for (deg in 0 until 360 step 10) {
                             val angleRad = Math.toRadians((deg - smoothHeading - 90f).toDouble())
                             val isMajor = deg % 90 == 0
                             val isMid = deg % 30 == 0
-                            val tickInner = radarRadius + if (isMajor) 2.dp.toPx() else 4.dp.toPx()
+                            val tickInner = radarRadius + if (isMajor) 2.dp.toPx() else 3.5.dp.toPx()
                             val tickOuter = radarRadius + when {
-                                isMajor -> 11.dp.toPx()
-                                isMid -> 8.dp.toPx()
-                                else -> 6.dp.toPx()
+                                isMajor -> 10.dp.toPx()
+                                isMid -> 7.5.dp.toPx()
+                                else -> 5.dp.toPx()
                             }
                             val tx1 = center.x + (tickInner * cos(angleRad)).toFloat()
                             val ty1 = center.y + (tickInner * sin(angleRad)).toFloat()
@@ -190,9 +206,17 @@ fun RadarScreen(
                                 color = if (isMajor) accentColor.copy(alpha = 0.9f) else ringColor.copy(alpha = 0.7f),
                                 start = Offset(tx1, ty1),
                                 end = Offset(tx2, ty2),
-                                strokeWidth = if (isMajor) 2.2f else 1.1f,
+                                strokeWidth = if (isMajor) 2.1f else 1.0f,
                                 cap = StrokeCap.Round
                             )
+
+                            if (isMid) {
+                                val textR = radarRadius + 19.dp.toPx()
+                                val lx = center.x + (textR * cos(angleRad)).toFloat()
+                                val ly = center.y + (textR * sin(angleRad)).toFloat() + 3.dp.toPx()
+                                degreePaint.color = if (isMajor) accentColor.toArgb() else subTextColor.copy(alpha = 0.85f).toArgb()
+                                drawContext.canvas.nativeCanvas.drawText("${deg}°", lx, ly, degreePaint)
+                            }
                         }
 
                         // Eş merkezli taktiksel halkalar
@@ -201,7 +225,7 @@ fun RadarScreen(
                                 color = if (factor == 1f) accentColor.copy(alpha = 0.78f) else ringColor,
                                 radius = radarRadius * factor,
                                 center = center,
-                                style = Stroke(width = if (factor == 1f) 2.4f else 1.1f)
+                                style = Stroke(width = if (factor == 1f) 2.2f else 1.0f)
                             )
                         }
 
@@ -211,32 +235,29 @@ fun RadarScreen(
                             val dx = (radarRadius * cos(aRad)).toFloat()
                             val dy = (radarRadius * sin(aRad)).toFloat()
                             drawLine(
-                                color = ringColor.copy(alpha = if (i % 2 == 0) 0.55f else 0.28f),
+                                color = ringColor.copy(alpha = if (i % 2 == 0) 0.50f else 0.24f),
                                 start = Offset(center.x - dx, center.y - dy),
                                 end = Offset(center.x + dx, center.y + dy),
                                 strokeWidth = 1f
                             )
                         }
 
-                        // Saat 12 yönünde (ön kısım) sabit Yön Oku (Heading Pointer)
-                        val pointerTipY = center.y - radarRadius - 2.dp.toPx()
+                        // Saat 12 yönünde (ön kısım) sabit Yön Oku ve kesikli bakış çizgisi
+                        val pointerTipY = center.y - radarRadius - 1.dp.toPx()
                         val pointerPath = Path().apply {
                             moveTo(center.x, pointerTipY)
-                            lineTo(center.x - 6.dp.toPx(), pointerTipY - 9.dp.toPx())
-                            lineTo(center.x + 6.dp.toPx(), pointerTipY - 9.dp.toPx())
+                            lineTo(center.x - 5.5.dp.toPx(), pointerTipY - 8.dp.toPx())
+                            lineTo(center.x + 5.5.dp.toPx(), pointerTipY - 8.dp.toPx())
                             close()
                         }
-                        drawPath(
-                            path = pointerPath,
-                            color = accentColor
-                        )
-                        // Merkezin ön tarafından ileri bakan ince bakış oku çizgisi
+                        drawPath(path = pointerPath, color = accentColor)
                         drawLine(
-                            color = accentColor.copy(alpha = 0.55f),
-                            start = Offset(center.x, center.y - 18.dp.toPx()),
-                            end = Offset(center.x, center.y - radarRadius * 0.42f),
-                            strokeWidth = 1.6.dp.toPx(),
-                            cap = StrokeCap.Round
+                            color = accentColor.copy(alpha = 0.50f),
+                            start = Offset(center.x, center.y - 20.dp.toPx()),
+                            end = Offset(center.x, center.y - radarRadius + 2.dp.toPx()),
+                            strokeWidth = 1.4.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
                         )
 
                         // Akustik yön sektörü ve genişleyen ses halkası (Camgöbeği)
@@ -263,23 +284,7 @@ fun RadarScreen(
                                 color = cyanAcoustic.copy(alpha = (1f - pulseProgress) * 0.75f),
                                 radius = radarRadius * pulseProgress,
                                 center = center,
-                                style = Stroke(width = 2.8f)
-                            )
-
-                            val acousticCenterAngle = startAngle + (arcSweep / 2f)
-                            val aRad = Math.toRadians(acousticCenterAngle.toDouble())
-                            val dist = radarRadius * (0.45f + (snapshot.acoustic.levelScore / 100f) * 0.40f)
-                            val ax = center.x + (dist * cos(aRad)).toFloat()
-                            val ay = center.y + (dist * sin(aRad)).toFloat()
-                            drawCircle(
-                                color = cyanAcoustic.copy(alpha = 0.30f),
-                                radius = 14f,
-                                center = Offset(ax, ay)
-                            )
-                            drawCircle(
-                                color = cyanAcoustic,
-                                radius = 5.5f,
-                                center = Offset(ax, ay)
+                                style = Stroke(width = 2.6f)
                             )
                         }
 
@@ -288,7 +293,7 @@ fun RadarScreen(
                             brush = Brush.sweepGradient(
                                 0f to Color.Transparent,
                                 0.72f to Color.Transparent,
-                                1f to accentColor.copy(alpha = 0.44f)
+                                1f to accentColor.copy(alpha = 0.42f)
                             ),
                             startAngle = sweepAngle - 90f,
                             sweepAngle = 68f,
@@ -305,19 +310,20 @@ fun RadarScreen(
                             color = accentColor,
                             start = center,
                             end = Offset(endX, endY),
-                            strokeWidth = 2.4f,
+                            strokeWidth = 2.2f,
                             cap = StrokeCap.Round
                         )
 
                         // Merkezden (OnePlus 15) dışa yayılan hafif sonar halkası
                         drawCircle(
-                            color = emerald.copy(alpha = (1f - pulseProgress) * 0.38f),
+                            color = emerald.copy(alpha = (1f - pulseProgress) * 0.32f),
                             radius = radarRadius * (0.14f + pulseProgress * 0.36f),
                             center = center,
-                            style = Stroke(width = 1.6f)
+                            style = Stroke(width = 1.4f)
                         )
 
-                        // Çevredeki Modem ve bağlı diğer cihazlar (pusula açısına göre döner)
+                        // Bağımsız olarak radarda dönen Modem ve bağlı cihazlar
+                        // (Merkezle aralarında bağlantı çizgisi yok; yaklaştıkça doygun, uzaklaştıkça soluk)
                         if (!snapshot.isCalibrating && surroundingNodes.isNotEmpty()) {
                             val totalNodes = surroundingNodes.size.coerceAtLeast(1)
                             val slice = 360f / totalNodes
@@ -325,41 +331,26 @@ fun RadarScreen(
                                 val baseWorldAngle = (idx * slice) - 90f
                                 val rotatedAngleDeg = baseWorldAngle - smoothHeading
                                 val nRad = Math.toRadians(rotatedAngleDeg.toDouble())
-                                val distFactor = if (node.isGateway) {
-                                    (0.56f + (node.motionScore / 100f) * 0.22f).coerceIn(0.52f, 0.78f)
-                                } else {
-                                    (0.60f + (node.motionScore / 100f) * 0.22f).coerceIn(0.56f, 0.82f)
-                                }
-                                val nx = center.x + (radarRadius * distFactor * cos(nRad)).toFloat()
-                                val ny = center.y + (radarRadius * distFactor * sin(nRad)).toFloat()
+
+                                // Ping / hareket mesafesi arttıkça dış halkaya gider ve rengi solar
+                                val distanceFactor = (0.42f + (node.pingDeltaMs / 45f).coerceIn(0f, 0.42f)).coerceIn(0.42f, 0.84f)
+                                // Yaklaştıkça (distanceFactor küçüldükçe) doygunluk/opaklık artar (1.0), uzaklaştıkça solar (0.30)
+                                val proximityAlpha = (1f - ((distanceFactor - 0.42f) / 0.42f) * 0.70f).coerceIn(0.30f, 1f)
+
+                                val nx = center.x + (radarRadius * distanceFactor * cos(nRad)).toFloat()
+                                val ny = center.y + (radarRadius * distanceFactor * sin(nRad)).toFloat()
                                 val nodeCenter = Offset(nx, ny)
-                                val nodeColor = if (node.isActive) goldIcon else emerald.copy(alpha = 0.92f)
+                                val baseColor = if (node.isActive) goldIcon else emerald
+                                val nodeColor = baseColor.copy(alpha = proximityAlpha)
 
-                                // OnePlus 15 ile cihaz arasındaki sinyal çizgisi
-                                drawLine(
-                                    color = if (node.hasObstacle) obstacleBlue.copy(alpha = 0.32f) else nodeColor.copy(alpha = 0.20f),
-                                    start = center,
-                                    end = nodeCenter,
-                                    strokeWidth = 1.2f
-                                )
-
-                                // Duvar / engel / araya giren nesne için İÇBÜKEY MAVİ ENGEL KAVİSİ
+                                // Duvar / engel için TEK, sade mavi içbükey çizgi
                                 if (node.hasObstacle) {
-                                    drawConcaveObstacleArc(
+                                    drawSingleConcaveObstacleArc(
                                         fromCenter = center,
                                         toTarget = nodeCenter,
                                         angleRad = nRad,
                                         strength = node.obstacleStrength.coerceIn(0.25f, 1f),
-                                        pulseProgress = pulseProgress,
-                                        color = obstacleBlue
-                                    )
-                                }
-
-                                if (node.isActive) {
-                                    drawCircle(
-                                        color = goldIcon.copy(alpha = 0.24f),
-                                        radius = 20.dp.toPx(),
-                                        center = nodeCenter
+                                        color = obstacleBlue.copy(alpha = (proximityAlpha * 0.95f).coerceIn(0.4f, 1f))
                                     )
                                 }
 
@@ -367,7 +358,7 @@ fun RadarScreen(
                                     drawModemIcon(
                                         center = nodeCenter,
                                         color = nodeColor,
-                                        ledColor = emerald,
+                                        ledColor = emerald.copy(alpha = proximityAlpha),
                                         bgColor = iconBg
                                     )
                                 } else {
@@ -377,6 +368,16 @@ fun RadarScreen(
                                         bgColor = iconBg
                                     )
                                 }
+
+                                // Simge altında kısa etiket
+                                val shortLabel = if (node.isGateway) "Modem" else node.label.ifBlank { node.ip.substringAfterLast('.') }
+                                labelPaint.color = nodeColor.toArgb()
+                                drawContext.canvas.nativeCanvas.drawText(
+                                    shortLabel,
+                                    nodeCenter.x,
+                                    nodeCenter.y + 22.dp.toPx(),
+                                    labelPaint
+                                )
                             }
                         }
 
@@ -386,17 +387,17 @@ fun RadarScreen(
                             motionDetected -> goldIcon
                             else -> emerald
                         }
-                        if (motionDetected) {
-                            drawCircle(
-                                color = goldIcon.copy(alpha = 0.20f),
-                                radius = 22.dp.toPx(),
-                                center = center
-                            )
-                        }
                         drawPhoneIcon(
                             center = center,
                             color = centerColor,
                             bgColor = iconBg
+                        )
+                        labelPaint.color = centerColor.toArgb()
+                        drawContext.canvas.nativeCanvas.drawText(
+                            "OnePlus 15",
+                            center.x,
+                            center.y + 23.dp.toPx(),
+                            labelPaint
                         )
                     }
 
@@ -420,7 +421,7 @@ fun RadarScreen(
                     }
                 }
 
-                // Alt özet satırı (dinamik mesafe + pusula açısı + şiddet)
+                // Alt özet satırı
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
@@ -517,7 +518,7 @@ fun RadarScreen(
             }
         }
 
-        // Sinyal Kırılması & Jitter Dalga Grafiği (Son 60 sn ısı haritası kaldırıldı, çok daha ferah)
+        // Sinyal Kırılması & Jitter Dalga Grafiği
         Card(
             shape = RoundedCornerShape(14.dp),
             backgroundColor = cardBg,
@@ -697,10 +698,10 @@ private fun LegendArcIndicator(
     textColor: Color
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Canvas(modifier = Modifier.size(width = 9.dp, height = 7.dp)) {
+        Canvas(modifier = Modifier.size(width = 6.dp, height = 10.dp)) {
             val p = Path().apply {
-                moveTo(0f, size.height)
-                quadraticBezierTo(size.width / 2f, -size.height * 0.2f, size.width, size.height)
+                moveTo(0f, 0f)
+                quadraticBezierTo(size.width * 1.15f, size.height / 2f, 0f, size.height)
             }
             drawPath(
                 path = p,
@@ -717,30 +718,27 @@ private fun LegendArcIndicator(
     }
 }
 
-// İki cihaz arasındaki sinyal çizgisini dik kesen, hedef cihaza doğru içbükey mavi engel kavisi
-private fun DrawScope.drawConcaveObstacleArc(
+// Tek, sade mavi içbükey engel kavisi (çift çizgi / halo kaldırıldı)
+private fun DrawScope.drawSingleConcaveObstacleArc(
     fromCenter: Offset,
     toTarget: Offset,
     angleRad: Double,
     strength: Float,
-    pulseProgress: Float,
     color: Color
 ) {
-    val midX = fromCenter.x + (toTarget.x - fromCenter.x) * 0.50f
-    val midY = fromCenter.y + (toTarget.y - fromCenter.y) * 0.50f
+    val midX = fromCenter.x + (toTarget.x - fromCenter.x) * 0.56f
+    val midY = fromCenter.y + (toTarget.y - fromCenter.y) * 0.56f
 
-    // Sinyal doğrultusu (radial) ve ona dik olan teğet doğrultu (tangent)
     val dirX = cos(angleRad).toFloat()
     val dirY = sin(angleRad).toFloat()
     val perpX = -dirY
     val perpY = dirX
 
-    val halfSpan = 10.dp.toPx() + (strength * 5.dp.toPx())
-    val curveDepth = 7.dp.toPx() + (strength * 3.dp.toPx()) // Cihaza doğru içbükey derinlik
+    val halfSpan = 11.dp.toPx() + (strength * 4.dp.toPx())
+    val curveDepth = 6.5.dp.toPx() + (strength * 2.5.dp.toPx())
 
     val p1 = Offset(midX + perpX * halfSpan, midY + perpY * halfSpan)
     val p2 = Offset(midX - perpX * halfSpan, midY - perpY * halfSpan)
-    // Kontrol noktası merkeze (OnePlus 15) doğru çekilerek kalkan/içbükey etki verilir
     val ctrl = Offset(midX - dirX * curveDepth, midY - dirY * curveDepth)
 
     val arcPath = Path().apply {
@@ -748,22 +746,11 @@ private fun DrawScope.drawConcaveObstacleArc(
         quadraticBezierTo(ctrl.x, ctrl.y, p2.x, p2.y)
     }
 
-    // Hafif nefes alan dış parlama
     drawPath(
         path = arcPath,
-        color = color.copy(alpha = (1f - pulseProgress) * 0.38f),
+        color = color,
         style = Stroke(
-            width = (5.2f + strength * 2.5f).dp.toPx(),
-            cap = StrokeCap.Round,
-            join = StrokeJoin.Round
-        )
-    )
-    // Ana keskin içbükey mavi engel çizgisi
-    drawPath(
-        path = arcPath,
-        color = color.copy(alpha = (0.72f + strength * 0.28f).coerceIn(0.7f, 1f)),
-        style = Stroke(
-            width = (2.0f + strength * 1.1f).dp.toPx(),
+            width = (2.1f + strength * 0.9f).dp.toPx(),
             cap = StrokeCap.Round,
             join = StrokeJoin.Round
         )
@@ -783,8 +770,8 @@ private fun DrawScope.drawModemIcon(
     val top = center.y + 1.dp.toPx()
 
     drawCircle(
-        color = bgColor.copy(alpha = 0.9f),
-        radius = 16.dp.toPx(),
+        color = bgColor.copy(alpha = 0.85f),
+        radius = 15.dp.toPx(),
         center = center
     )
 
@@ -806,7 +793,7 @@ private fun DrawScope.drawModemIcon(
     val arcCenterX = center.x
     val arcCenterY = top - 2.dp.toPx()
     drawArc(
-        color = color.copy(alpha = 0.85f),
+        color = color.copy(alpha = color.alpha * 0.85f),
         startAngle = 225f,
         sweepAngle = 90f,
         useCenter = false,
@@ -840,14 +827,14 @@ private fun DrawScope.drawModemIcon(
 
     val ledY = top + bodyH / 2f
     drawLine(
-        color = color.copy(alpha = 0.85f),
+        color = color.copy(alpha = color.alpha * 0.85f),
         start = Offset(left + 3.dp.toPx(), ledY),
         end = Offset(left + 6.dp.toPx(), ledY),
         strokeWidth = 1.4.dp.toPx(),
         cap = StrokeCap.Round
     )
-    drawCircle(color = color.copy(alpha = 0.8f), radius = 1.dp.toPx(), center = Offset(left + 12.5.dp.toPx(), ledY))
-    drawCircle(color = color.copy(alpha = 0.8f), radius = 1.dp.toPx(), center = Offset(left + 16.dp.toPx(), ledY))
+    drawCircle(color = color.copy(alpha = color.alpha * 0.8f), radius = 1.dp.toPx(), center = Offset(left + 12.5.dp.toPx(), ledY))
+    drawCircle(color = color.copy(alpha = color.alpha * 0.8f), radius = 1.dp.toPx(), center = Offset(left + 16.dp.toPx(), ledY))
     drawCircle(color = ledColor, radius = 1.3.dp.toPx(), center = Offset(left + 19.5.dp.toPx(), ledY))
 }
 
@@ -863,8 +850,8 @@ private fun DrawScope.drawPhoneIcon(
     val top = center.y - phoneH / 2f
 
     drawCircle(
-        color = bgColor.copy(alpha = 0.9f),
-        radius = 15.dp.toPx(),
+        color = bgColor.copy(alpha = 0.85f),
+        radius = 14.dp.toPx(),
         center = center
     )
 
@@ -883,7 +870,7 @@ private fun DrawScope.drawPhoneIcon(
     )
 
     drawLine(
-        color = color.copy(alpha = 0.9f),
+        color = color.copy(alpha = color.alpha * 0.9f),
         start = Offset(center.x - 2.6.dp.toPx(), top + 3.dp.toPx()),
         end = Offset(center.x + 2.6.dp.toPx(), top + 3.dp.toPx()),
         strokeWidth = 1.1.dp.toPx(),
@@ -891,7 +878,7 @@ private fun DrawScope.drawPhoneIcon(
     )
 
     drawLine(
-        color = color.copy(alpha = 0.8f),
+        color = color.copy(alpha = color.alpha * 0.8f),
         start = Offset(center.x - 2.8.dp.toPx(), top + phoneH - 3.dp.toPx()),
         end = Offset(center.x + 2.8.dp.toPx(), top + phoneH - 3.dp.toPx()),
         strokeWidth = 1.1.dp.toPx(),
