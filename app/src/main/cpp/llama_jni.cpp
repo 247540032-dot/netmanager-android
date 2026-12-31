@@ -5,6 +5,7 @@
 #include <mutex>
 #include <cstring>
 #include <algorithm>
+#include <atomic>
 
 #include "llama.h"
 
@@ -18,6 +19,7 @@ namespace {
     llama_context* g_ctx = nullptr;
     const llama_vocab* g_vocab = nullptr;
     bool g_backend_initialized = false;
+    std::atomic<bool> g_stop_requested{false};
 
     void free_locked() {
         if (g_ctx != nullptr) {
@@ -110,7 +112,6 @@ Java_com_example_networkmanager_core_LocalAiEngine_nativeLoadModel(
         g_backend_initialized = true;
     }
 
-    // Önceki model yüklüyse temizle
     free_locked();
 
     llama_model_params mparams = llama_model_default_params();
@@ -123,7 +124,8 @@ Java_com_example_networkmanager_core_LocalAiEngine_nativeLoadModel(
     g_vocab = llama_model_get_vocab(g_model);
 
     llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = nCtx > 256 ? static_cast<uint32_t>(nCtx) : 1024;
+    // Apple tarzı hızlı tepki: varsayılan 512 ctx ve 4 performans thread'i
+    cparams.n_ctx = nCtx >= 256 ? static_cast<uint32_t>(nCtx) : 512;
     cparams.n_batch = 512;
     const int safeThreads = std::max(1, std::min(static_cast<int>(nThreads), 6));
     cparams.n_threads = safeThreads;
@@ -136,7 +138,7 @@ Java_com_example_networkmanager_core_LocalAiEngine_nativeLoadModel(
         return JNI_FALSE;
     }
 
-    LOGI("Model basariyla yuklendi: %s (threads=%d, ctx=%d)", modelPath.c_str(), safeThreads, cparams.n_ctx);
+    LOGI("Model yuklendi: %s (threads=%d, ctx=%d)", modelPath.c_str(), safeThreads, cparams.n_ctx);
     return JNI_TRUE;
 }
 
@@ -150,24 +152,36 @@ Java_com_example_networkmanager_core_LocalAiEngine_nativeIsLoaded(
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_example_networkmanager_core_LocalAiEngine_nativeStop(
+    JNIEnv* /* env */,
+    jobject /* thiz */
+) {
+    g_stop_requested.store(true);
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_example_networkmanager_core_LocalAiEngine_nativeUnload(
     JNIEnv* /* env */,
     jobject /* thiz */
 ) {
+    g_stop_requested.store(true);
     std::lock_guard<std::mutex> lock(g_mutex);
     free_locked();
     LOGI("Model bellekten temizlendi.");
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_example_networkmanager_core_LocalAiEngine_nativeGenerate(
+Java_com_example_networkmanager_core_LocalAiEngine_nativeGenerateStream(
     JNIEnv* env,
     jobject /* thiz */,
     jstring promptJ,
     jint maxTokens,
-    jfloat temperature
+    jfloat temperature,
+    jobject callbackObj
 ) {
     std::lock_guard<std::mutex> lock(g_mutex);
+    g_stop_requested.store(false);
+
     if (g_model == nullptr || g_ctx == nullptr || g_vocab == nullptr) {
         return env->NewStringUTF("HATA: Model yuklu degil.");
     }
@@ -177,10 +191,16 @@ Java_com_example_networkmanager_core_LocalAiEngine_nativeGenerate(
         return env->NewStringUTF("");
     }
 
-    // Her yeni prompt öncesi KV cache'i temizle
+    jmethodID onTokenMethod = nullptr;
+    if (callbackObj != nullptr) {
+        jclass cbClass = env->GetObjectClass(callbackObj);
+        onTokenMethod = env->GetMethodID(cbClass, "onToken", "(Ljava/lang/String;)V");
+        env->DeleteLocalRef(cbClass);
+    }
+
+    // Her yeni tur öncesi KV cache temizliği (sızıntı ve tekrarı önler)
     llama_memory_clear(llama_get_memory(g_ctx), true);
 
-    // Tokenize (parse_special=true: <|im_start|> ve <|im_end|> özel tokenlarını tanı)
     const int32_t maxPromptTokens = static_cast<int32_t>(prompt.size()) + 128;
     std::vector<llama_token> promptTokens(maxPromptTokens);
     const int32_t nPrompt = llama_tokenize(
@@ -204,14 +224,13 @@ Java_com_example_networkmanager_core_LocalAiEngine_nativeGenerate(
         return env->NewStringUTF("HATA: Prompt baglam sinirini asti.");
     }
 
-    // Prompt'u modele gönder
     llama_batch batch = llama_batch_get_one(promptTokens.data(), nPrompt);
     if (llama_decode(g_ctx, batch) != 0) {
         LOGE("llama_decode (prompt) basarisiz.");
         return env->NewStringUTF("HATA: Model cikarimi basarisiz.");
     }
 
-    // Sampler ayarla (5 argümanlı llama_sampler_init_penalties uyumsuzluğunu önlemek için güvenli zincir)
+    // Güvenli ve hızlı sampler zinciri (tüm llama.cpp sürümleriyle uyumlu)
     auto sparams = llama_sampler_chain_default_params();
     llama_sampler* smpl = llama_sampler_chain_init(sparams);
     const float safeTemp = std::max(0.0f, std::min(static_cast<float>(temperature), 1.5f));
@@ -225,10 +244,11 @@ Java_com_example_networkmanager_core_LocalAiEngine_nativeGenerate(
     }
 
     std::string output;
+    std::string sentText;
     const int limitTokens = std::max(16, std::min(static_cast<int>(maxTokens), 256));
     int nGenerated = 0;
 
-    while (nGenerated < limitTokens) {
+    while (nGenerated < limitTokens && !g_stop_requested.load()) {
         const llama_token nextToken = llama_sampler_sample(smpl, g_ctx, -1);
         if (llama_vocab_is_eog(g_vocab, nextToken)) {
             break;
@@ -242,6 +262,21 @@ Java_com_example_networkmanager_core_LocalAiEngine_nativeGenerate(
             break;
         }
 
+        // Canlı akış (streaming): Yeni metni anlık Kotlin callback'ine gönder
+        if (onTokenMethod != nullptr && output.size() > sentText.size()) {
+            const std::string delta = output.substr(sentText.size());
+            sentText = output;
+            jstring jDelta = env->NewStringUTF(delta.c_str());
+            if (jDelta != nullptr) {
+                env->CallVoidMethod(callbackObj, onTokenMethod, jDelta);
+                env->DeleteLocalRef(jDelta);
+                if (env->ExceptionCheck()) {
+                    env->ExceptionClear();
+                    break;
+                }
+            }
+        }
+
         llama_token single = nextToken;
         batch = llama_batch_get_one(&single, 1);
         if (llama_decode(g_ctx, batch) != 0) {
@@ -253,4 +288,18 @@ Java_com_example_networkmanager_core_LocalAiEngine_nativeGenerate(
     llama_sampler_free(smpl);
     trim_stop_strings(output);
     return env->NewStringUTF(output.c_str());
+}
+
+// Geriye dönük uyumluluk için tek seferde yanıt döndüren sarmalayıcı
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_example_networkmanager_core_LocalAiEngine_nativeGenerate(
+    JNIEnv* env,
+    jobject thiz,
+    jstring promptJ,
+    jint maxTokens,
+    jfloat temperature
+) {
+    return Java_com_example_networkmanager_core_LocalAiEngine_nativeGenerateStream(
+        env, thiz, promptJ, maxTokens, temperature, nullptr
+    );
 }
