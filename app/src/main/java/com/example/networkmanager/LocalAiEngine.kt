@@ -3,7 +3,6 @@ package com.example.networkmanager.core
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
-import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,39 +26,47 @@ data class LocalAiState(
     val lastError: String? = null
 )
 
+interface TokenStreamCallback {
+    fun onToken(token: String)
+}
+
 object LocalAiEngine {
-    private const val TAG = "LocalAiEngine"
     private const val PREFS_NAME = "netmanager_local_ai"
-    private const val KEY_MODEL_PATH = "selected_model_path"
-    private const val KEY_MODEL_NAME = "selected_model_name"
+    private const val KEY_MODEL_PATH = "model_path"
+    private const val KEY_MODEL_NAME = "model_name"
 
-    private var nativeLibAvailable = false
-
-    init {
-        nativeLibAvailable = try {
-            System.loadLibrary("netmanager_ai")
-            true
-        } catch (t: UnsatisfiedLinkError) {
-            Log.e(TAG, "netmanager_ai native kutuphanesi yuklenemedi", t)
-            false
-        }
-    }
+    private var nativeLibraryLoaded = false
 
     private val _state = MutableStateFlow(LocalAiState())
     val state: StateFlow<LocalAiState> = _state.asStateFlow()
 
-    // C++ llama_jni.cpp ile birebir eşleşen JNI imzaları
+    init {
+        nativeLibraryLoaded = try {
+            System.loadLibrary("netmanager_ai")
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun isNativeReady(): Boolean = nativeLibraryLoaded
+
     private external fun nativeLoadModel(modelPath: String, nThreads: Int, nCtx: Int): Boolean
     private external fun nativeIsLoaded(): Boolean
+    private external fun nativeStop()
     private external fun nativeUnload()
     private external fun nativeGenerate(prompt: String, maxTokens: Int, temperature: Float): String
-
-    fun isNativeReady(): Boolean = nativeLibAvailable
+    private external fun nativeGenerateStream(
+        prompt: String,
+        maxTokens: Int,
+        temperature: Float,
+        callback: TokenStreamCallback?
+    ): String
 
     fun getSavedModelInfo(context: Context): Pair<String, String> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val name = prefs.getString(KEY_MODEL_NAME, "") ?: ""
         val path = prefs.getString(KEY_MODEL_PATH, "") ?: ""
-        val name = prefs.getString(KEY_MODEL_NAME, "Model seçilmedi") ?: "Model seçilmedi"
         return name to path
     }
 
@@ -71,148 +78,107 @@ object LocalAiEngine {
             .apply()
     }
 
-    private fun resolveDisplayName(context: Context, uri: Uri, fallback: String): String {
-        if (fallback.isNotBlank()) return fallback
-        return try {
-            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (idx >= 0) cursor.getString(idx) else null
-                    } else {
-                        null
-                    }
-                } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "model.gguf"
-        } catch (_: Exception) {
-            uri.lastPathSegment?.substringAfterLast('/') ?: "model.gguf"
+    private fun queryFileName(context: Context, uri: Uri): String {
+        var name = "model.gguf"
+        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) {
+                name = cursor.getString(idx) ?: name
+            }
         }
+        return name
     }
 
-    /**
-     * Cihaz hafızasından seçilen .gguf dosyasını uygulamanın kendi iç klasörüne kopyalar
-     * ve doğrudan C++ motoruna yükler. (OnePlus 15 için varsayılan 6 çekirdek, 2048 bağlam)
-     */
     suspend fun importAndLoadModel(
         context: Context,
         uri: Uri,
-        displayName: String = "",
-        nThreads: Int = 6,
-        nCtx: Int = 2048
+        nThreads: Int = 4,
+        nCtx: Int = 512
     ): Boolean = withContext(Dispatchers.IO) {
-        val resolvedName = resolveDisplayName(context, uri, displayName)
-
-        if (!nativeLibAvailable) {
+        if (!nativeLibraryLoaded) {
             _state.value = LocalAiState(
                 status = LocalAiStatus.ERROR,
-                modelName = resolvedName,
-                lastError = "Yerel AI kütüphanesi (netmanager_ai) derlemede eksik."
+                lastError = "Yerel AI motoru (libnetmanager_ai.so) yüklenemedi."
             )
             return@withContext false
         }
 
+        val fileName = queryFileName(context, uri)
         _state.value = LocalAiState(
             status = LocalAiStatus.LOADING,
-            modelName = resolvedName,
+            modelName = fileName,
             lastError = null
         )
 
         try {
             val modelsDir = File(context.filesDir, "models").apply { mkdirs() }
-            val safeName = resolvedName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                .ifBlank { "model.gguf" }
-            val targetFile = File(modelsDir, safeName)
+            val destFile = File(modelsDir, fileName)
 
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(targetFile).use { output ->
-                    val buffer = ByteArray(1024 * 64)
-                    var read: Int
-                    while (input.read(buffer).also { read = it } != -1) {
-                        output.write(buffer, 0, read)
+            if (!destFile.exists() || destFile.length() == 0L) {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(destFile).use { output ->
+                        input.copyTo(output, bufferSize = 64 * 1024)
                     }
-                    output.flush()
-                }
-            } ?: run {
-                _state.value = LocalAiState(
-                    status = LocalAiStatus.ERROR,
-                    modelName = resolvedName,
-                    lastError = "Seçilen dosya okunamadı."
-                )
-                return@withContext false
+                } ?: throw IllegalStateException("Seçilen dosya okunamadı.")
             }
 
-            saveModelInfo(context, resolvedName, targetFile.absolutePath)
-            return@withContext loadModelFromPath(targetFile.absolutePath, resolvedName, nThreads, nCtx)
+            val ok = nativeLoadModel(destFile.absolutePath, nThreads, nCtx)
+            if (ok) {
+                saveModelInfo(context, fileName, destFile.absolutePath)
+                _state.value = LocalAiState(
+                    status = LocalAiStatus.READY,
+                    modelName = fileName,
+                    modelPath = destFile.absolutePath,
+                    lastError = null
+                )
+                true
+            } else {
+                _state.value = LocalAiState(
+                    status = LocalAiStatus.ERROR,
+                    modelName = fileName,
+                    lastError = "Model belleğe yüklenemedi."
+                )
+                false
+            }
         } catch (e: Exception) {
-            Log.e(TAG, "Model ice aktarma hatasi", e)
             _state.value = LocalAiState(
                 status = LocalAiStatus.ERROR,
-                modelName = resolvedName,
-                lastError = e.message ?: "Model kopyalanırken hata oluştu."
+                modelName = fileName,
+                lastError = e.message ?: "Model kopyalama hatası."
             )
-            return@withContext false
+            false
         }
     }
 
     suspend fun loadSavedModel(
         context: Context,
-        nThreads: Int = 6,
-        nCtx: Int = 2048
+        nThreads: Int = 4,
+        nCtx: Int = 512
     ): Boolean = withContext(Dispatchers.IO) {
+        if (!nativeLibraryLoaded) return@withContext false
         val (name, path) = getSavedModelInfo(context)
-        if (path.isBlank() || !File(path).exists()) {
-            _state.value = LocalAiState(
-                status = LocalAiStatus.UNLOADED,
-                modelName = "Model seçilmedi",
-                modelPath = ""
-            )
-            return@withContext false
-        }
-        loadModelFromPath(path, name, nThreads, nCtx)
-    }
-
-    suspend fun loadModelFromPath(
-        path: String,
-        displayName: String = File(path).name,
-        nThreads: Int = 6,
-        nCtx: Int = 2048
-    ): Boolean = withContext(Dispatchers.IO) {
-        if (!nativeLibAvailable) {
-            _state.value = LocalAiState(
-                status = LocalAiStatus.ERROR,
-                modelName = displayName,
-                modelPath = path,
-                lastError = "netmanager_ai kütüphanesi yüklü değil."
-            )
-            return@withContext false
-        }
+        if (path.isBlank() || !File(path).exists()) return@withContext false
 
         _state.value = LocalAiState(
             status = LocalAiStatus.LOADING,
-            modelName = displayName,
+            modelName = name.ifBlank { File(path).name },
             modelPath = path,
             lastError = null
         )
 
-        val ok = try {
-            nativeLoadModel(path, nThreads, nCtx)
-        } catch (e: Exception) {
-            Log.e(TAG, "nativeLoadModel hatasi", e)
-            false
-        }
-
+        val ok = nativeLoadModel(path, nThreads, nCtx)
         if (ok) {
             _state.value = LocalAiState(
                 status = LocalAiStatus.READY,
-                modelName = displayName,
+                modelName = name.ifBlank { File(path).name },
                 modelPath = path,
                 lastError = null
             )
         } else {
             _state.value = LocalAiState(
                 status = LocalAiStatus.ERROR,
-                modelName = displayName,
-                modelPath = path,
-                lastError = "Model belleğe yüklenemedi. Dosyanın geçerli bir .gguf olduğundan emin ol."
+                modelName = name.ifBlank { File(path).name },
+                lastError = "Kayıtlı model yüklenemedi."
             )
         }
         ok
@@ -220,38 +186,61 @@ object LocalAiEngine {
 
     suspend fun generate(
         prompt: String,
-        maxTokens: Int = 256,
-        temperature: Float = 0.2f
+        maxTokens: Int = 128,
+        temperature: Float = 0.3f
     ): String = withContext(Dispatchers.IO) {
-        if (!nativeLibAvailable) return@withContext "HATA: Yerel AI motoru bulunamadı."
-        if (!nativeIsLoaded()) return@withContext "HATA: Önce bir .gguf modeli seçip yükleyin."
-
-        val current = _state.value
-        _state.value = current.copy(status = LocalAiStatus.GENERATING, lastError = null)
-
-        val result = try {
+        if (!nativeLibraryLoaded || !nativeIsLoaded()) {
+            return@withContext "Yerel AI modeli yüklü değil."
+        }
+        val prev = _state.value
+        _state.value = prev.copy(status = LocalAiStatus.GENERATING, lastError = null)
+        try {
             nativeGenerate(prompt, maxTokens, temperature).trim()
         } catch (e: Exception) {
-            Log.e(TAG, "nativeGenerate hatasi", e)
-            "HATA: ${e.message ?: "Yanıt üretilirken hata oluştu."}"
+            "Hata: ${e.message}"
+        } finally {
+            _state.value = prev.copy(status = LocalAiStatus.READY)
         }
-
-        _state.value = current.copy(
-            status = if (nativeIsLoaded()) LocalAiStatus.READY else LocalAiStatus.UNLOADED,
-            lastError = null
-        )
-        result
     }
 
-    suspend fun unload() = withContext(Dispatchers.IO) {
-        if (nativeLibAvailable) {
-            try {
-                nativeUnload()
-            } catch (e: Exception) {
-                Log.e(TAG, "nativeUnload hatasi", e)
-            }
+    suspend fun generateStream(
+        prompt: String,
+        maxTokens: Int = 128,
+        temperature: Float = 0.3f,
+        onPartialText: (String) -> Unit
+    ): String = withContext(Dispatchers.IO) {
+        if (!nativeLibraryLoaded || !nativeIsLoaded()) {
+            return@withContext "Yerel AI modeli yüklü değil."
         }
-        val current = _state.value
-        _state.value = current.copy(status = LocalAiStatus.UNLOADED, lastError = null)
+        val prev = _state.value
+        _state.value = prev.copy(status = LocalAiStatus.GENERATING, lastError = null)
+        val buffer = StringBuilder()
+        try {
+            val cb = object : TokenStreamCallback {
+                override fun onToken(token: String) {
+                    buffer.append(token)
+                    onPartialText(buffer.toString())
+                }
+            }
+            val finalText = nativeGenerateStream(prompt, maxTokens, temperature, cb).trim()
+            finalText.ifBlank { buffer.toString().trim() }
+        } catch (e: Exception) {
+            "Hata: ${e.message}"
+        } finally {
+            _state.value = prev.copy(status = LocalAiStatus.READY)
+        }
+    }
+
+    fun stopGeneration() {
+        if (nativeLibraryLoaded) {
+            nativeStop()
+        }
+    }
+
+    fun unload() {
+        if (nativeLibraryLoaded) {
+            nativeUnload()
+        }
+        _state.value = LocalAiState(status = LocalAiStatus.UNLOADED)
     }
 }
