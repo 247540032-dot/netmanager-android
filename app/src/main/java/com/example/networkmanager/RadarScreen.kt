@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontFamily
@@ -41,11 +42,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.networkmanager.core.AcousticDirection
 import com.example.networkmanager.core.RadarSample
 import com.example.networkmanager.core.RadarSensitivity
 import com.example.networkmanager.core.RadarSnapshot
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -56,7 +57,7 @@ fun RadarScreen(
     targetLabel: String,
     onCalibrate: () -> Unit,
     onSensitivityChange: (RadarSensitivity) -> Unit,
-    onToggleAcoustic: (Boolean) -> Unit,
+    onToggleAcoustic: (Boolean) -> Unit = {}, // MainActivity uyumluluğu için korundu
     modifier: Modifier = Modifier
 ) {
     val cardBg = if (isDarkTheme) Color(0xFF151E1A) else Color(0xFFFFFFFF)
@@ -66,16 +67,13 @@ fun RadarScreen(
     val emeraldDark = Color(0xFF0B6E4F)
     val goldBorder = if (isDarkTheme) Color(0xFF8C7332) else Color(0xFFD1B36A)
     val goldIcon = if (isDarkTheme) Color(0xFFD4AF37) else Color(0xFFC49B2A)
-    val cyanAcoustic = Color(0xFF38BDF8)
     val obstacleBlue = Color(0xFF3B82F6)
     val dangerRed = Color(0xFFEF4444)
 
     val motionDetected = !snapshot.isCalibrating && snapshot.isMotionDetected
-    val soundDetected = snapshot.acoustic.enabled && snapshot.acoustic.isSoundDetected
     val accentColor = when {
         snapshot.isCalibrating -> goldIcon
         motionDetected -> goldIcon
-        soundDetected -> cyanAcoustic
         else -> emerald
     }
 
@@ -85,7 +83,7 @@ fun RadarScreen(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2600, easing = LinearEasing),
+            animation = tween(durationMillis = 2800, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "sweep_angle"
@@ -94,20 +92,24 @@ fun RadarScreen(
         initialValue = 0.2f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            animation = tween(durationMillis = 1400, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "pulse_ring"
     )
 
-    // 120 Hz pusula açısı interpolasyonu (0° <-> 360° sıçrama önlemeli)
+    // 120 Hz pusula açısı + ağırbaşlı Şiddet yumuşatma (low-pass) filtresi
     var smoothHeading by remember { mutableFloatStateOf(snapshot.headingDegrees) }
     var smoothMotion by remember { mutableFloatStateOf(snapshot.motionScore.toFloat()) }
+    var displayedMotionPct by remember { mutableIntStateOf(snapshot.motionScore.coerceIn(0, 100)) }
     var targetHeading by remember { mutableFloatStateOf(snapshot.headingDegrees) }
     var targetMotion by remember { mutableFloatStateOf(snapshot.motionScore.toFloat()) }
 
     targetHeading = snapshot.headingDegrees
     targetMotion = snapshot.motionScore.toFloat()
+
+    // Her cihaz için yavaş sönümlenen yakınlık/doygunluk hafızası (konum zıplamaz, sadece renk solar/parlar)
+    val smoothedAlphaMap = remember { mutableStateMapOf<String, Float>() }
 
     LaunchedEffect(Unit) {
         var lastNanos = 0L
@@ -116,12 +118,18 @@ fun RadarScreen(
                 val dt = if (lastNanos == 0L) 0.0083f else ((nowNanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
                 lastNanos = nowNanos
 
+                // Pusula açısı yumuşak dönüş (0° <-> 360° sıçrama önlemeli)
                 val diff = (targetHeading - smoothHeading + 540f) % 360f - 180f
-                val headingLerp = (dt * 12f).coerceIn(0.05f, 0.45f)
+                val headingLerp = (dt * 10f).coerceIn(0.04f, 0.35f)
                 smoothHeading = (smoothHeading + diff * headingLerp + 360f) % 360f
 
-                val motionLerp = (dt * 10f).coerceIn(0.05f, 0.40f)
+                // Şiddet değeri için güçlü low-pass filtre (dansöz gibi oynamayı önler)
+                val motionLerp = (dt * 1.4f).coerceIn(0.008f, 0.04f)
                 smoothMotion += (targetMotion - smoothMotion) * motionLerp
+                val candidatePct = smoothMotion.toInt().coerceIn(0, 100)
+                if (abs(candidatePct - displayedMotionPct) >= 3) {
+                    displayedMotionPct = candidatePct
+                }
             }
         }
     }
@@ -135,17 +143,13 @@ fun RadarScreen(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Ana 120 Hz Taktiksel Pusula & Radar Kartı
+        // Ana 120 Hz Sabit Sonar & Radar Kartı
         Card(
             shape = RoundedCornerShape(16.dp),
             backgroundColor = cardBg,
             border = BorderStroke(
                 width = 1.dp,
-                color = when {
-                    motionDetected -> goldIcon
-                    soundDetected -> cyanAcoustic
-                    else -> goldBorder.copy(alpha = 0.85f)
-                }
+                color = if (motionDetected) goldIcon else goldBorder.copy(alpha = 0.85f)
             ),
             elevation = 0.dp,
             modifier = Modifier.fillMaxWidth()
@@ -172,7 +176,6 @@ fun RadarScreen(
                         val radarRadius = outerRadius * 0.80f
                         val ringColor = if (motionDetected) goldIcon.copy(alpha = 0.28f) else emerald.copy(alpha = 0.22f)
 
-                        // Derece sayıları için metin çizici
                         val degreePaint = Paint().apply {
                             isAntiAlias = true
                             textAlign = Paint.Align.CENTER
@@ -187,9 +190,9 @@ fun RadarScreen(
                             typeface = android.graphics.Typeface.DEFAULT_BOLD
                         }
 
-                        // Dış pusula derece çentikleri & 30° aralıklı sayılar
+                        // Sabit dış pusula derece çentikleri & 30° aralıklı sayılar (0° yukarıda)
                         for (deg in 0 until 360 step 10) {
-                            val angleRad = Math.toRadians((deg - smoothHeading - 90f).toDouble())
+                            val angleRad = Math.toRadians((deg - 90f).toDouble())
                             val isMajor = deg % 90 == 0
                             val isMid = deg % 30 == 0
                             val tickInner = radarRadius + if (isMajor) 2.dp.toPx() else 3.5.dp.toPx()
@@ -219,7 +222,7 @@ fun RadarScreen(
                             }
                         }
 
-                        // Eş merkezli taktiksel halkalar
+                        // Eş merkezli taktiksel sonar halkaları
                         listOf(0.28f, 0.54f, 0.78f, 1f).forEach { factor ->
                             drawCircle(
                                 color = if (factor == 1f) accentColor.copy(alpha = 0.78f) else ringColor,
@@ -229,9 +232,9 @@ fun RadarScreen(
                             )
                         }
 
-                        // Eksen çizgileri (pusula dönüşüyle uyumlu)
+                        // Sabit eksen çizgileri
                         for (i in 0 until 4) {
-                            val aRad = Math.toRadians((i * 45.0) - smoothHeading.toDouble())
+                            val aRad = Math.toRadians(i * 45.0)
                             val dx = (radarRadius * cos(aRad)).toFloat()
                             val dy = (radarRadius * sin(aRad)).toFloat()
                             drawLine(
@@ -242,50 +245,27 @@ fun RadarScreen(
                             )
                         }
 
-                        // Saat 12 yönünde (ön kısım) sabit Yön Oku ve kesikli bakış çizgisi
-                        val pointerTipY = center.y - radarRadius - 1.dp.toPx()
-                        val pointerPath = Path().apply {
-                            moveTo(center.x, pointerTipY)
-                            lineTo(center.x - 5.5.dp.toPx(), pointerTipY - 8.dp.toPx())
-                            lineTo(center.x + 5.5.dp.toPx(), pointerTipY - 8.dp.toPx())
-                            close()
-                        }
-                        drawPath(path = pointerPath, color = accentColor)
+                        // Kullanıcının (OnePlus 15) baktığı yönü gösteren döner kesikli çizgi & dış üçgen ok
+                        val headingRad = Math.toRadians((smoothHeading - 90f).toDouble())
+                        val hCos = cos(headingRad).toFloat()
+                        val hSin = sin(headingRad).toFloat()
                         drawLine(
                             color = accentColor.copy(alpha = 0.50f),
-                            start = Offset(center.x, center.y - 20.dp.toPx()),
-                            end = Offset(center.x, center.y - radarRadius + 2.dp.toPx()),
+                            start = Offset(center.x + 20.dp.toPx() * hCos, center.y + 20.dp.toPx() * hSin),
+                            end = Offset(center.x + (radarRadius - 2.dp.toPx()) * hCos, center.y + (radarRadius - 2.dp.toPx()) * hSin),
                             strokeWidth = 1.4.dp.toPx(),
                             cap = StrokeCap.Round,
                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
                         )
-
-                        // Akustik yön sektörü ve genişleyen ses halkası (Camgöbeği)
-                        if (soundDetected) {
-                            val startAngle = when (snapshot.acoustic.direction) {
-                                AcousticDirection.LEFT -> 125f
-                                AcousticDirection.RIGHT -> -55f
-                                AcousticDirection.CENTER -> -135f
-                                AcousticDirection.NONE -> 0f
+                        rotate(degrees = smoothHeading, pivot = center) {
+                            val pointerTipY = center.y - radarRadius - 1.dp.toPx()
+                            val pointerPath = Path().apply {
+                                moveTo(center.x, pointerTipY)
+                                lineTo(center.x - 5.5.dp.toPx(), pointerTipY - 8.dp.toPx())
+                                lineTo(center.x + 5.5.dp.toPx(), pointerTipY - 8.dp.toPx())
+                                close()
                             }
-                            val arcSweep = when (snapshot.acoustic.direction) {
-                                AcousticDirection.CENTER -> 90f
-                                else -> 110f
-                            }
-                            drawArc(
-                                color = cyanAcoustic.copy(alpha = 0.22f * (1f - pulseProgress * 0.4f)),
-                                startAngle = startAngle,
-                                sweepAngle = arcSweep,
-                                useCenter = true,
-                                topLeft = Offset(center.x - radarRadius, center.y - radarRadius),
-                                size = Size(radarRadius * 2f, radarRadius * 2f)
-                            )
-                            drawCircle(
-                                color = cyanAcoustic.copy(alpha = (1f - pulseProgress) * 0.75f),
-                                radius = radarRadius * pulseProgress,
-                                center = center,
-                                style = Stroke(width = 2.6f)
-                            )
+                            drawPath(path = pointerPath, color = accentColor)
                         }
 
                         // Dönen 120 Hz tarama yayı (Sweep)
@@ -316,41 +296,54 @@ fun RadarScreen(
 
                         // Merkezden (OnePlus 15) dışa yayılan hafif sonar halkası
                         drawCircle(
-                            color = emerald.copy(alpha = (1f - pulseProgress) * 0.32f),
+                            color = emerald.copy(alpha = (1f - pulseProgress) * 0.30f),
                             radius = radarRadius * (0.14f + pulseProgress * 0.36f),
                             center = center,
                             style = Stroke(width = 1.4f)
                         )
 
-                        // Bağımsız olarak radarda dönen Modem ve bağlı cihazlar
-                        // (Merkezle aralarında bağlantı çizgisi yok; yaklaştıkça doygun, uzaklaştıkça soluk)
+                        // SEÇENEK A: Tam Sabit Sonar yerleşimi
+                        // Modem ve bağlı cihazlar sabit yarıçap ve açıda kaya gibi durur; zıplamaz.
+                        // Yaklaştıkça/sinyal güçlendikçe renk doygunlaşır, uzaklaştıkça yavaşça solar.
                         if (!snapshot.isCalibrating && surroundingNodes.isNotEmpty()) {
                             val totalNodes = surroundingNodes.size.coerceAtLeast(1)
-                            val slice = 360f / totalNodes
+                            val fixedRadiusFactor = 0.64f
+
+                            // Tüm radarda YALNIZCA EN GÜÇLÜ ENGELE sahip TEK bir cihaz seçilir
+                            val strongestObstacleNode = surroundingNodes
+                                .withIndex()
+                                .filter { it.value.hasObstacle }
+                                .maxByOrNull { it.value.obstacleStrength }
+
                             surroundingNodes.forEachIndexed { idx, node ->
-                                val baseWorldAngle = (idx * slice) - 90f
-                                val rotatedAngleDeg = baseWorldAngle - smoothHeading
-                                val nRad = Math.toRadians(rotatedAngleDeg.toDouble())
-
-                                // Ping / hareket mesafesi arttıkça dış halkaya gider ve rengi solar
-                                val distanceFactor = (0.42f + (node.pingDeltaMs / 45f).coerceIn(0f, 0.42f)).coerceIn(0.42f, 0.84f)
-                                // Yaklaştıkça (distanceFactor küçüldükçe) doygunluk/opaklık artar (1.0), uzaklaştıkça solar (0.30)
-                                val proximityAlpha = (1f - ((distanceFactor - 0.42f) / 0.42f) * 0.70f).coerceIn(0.30f, 1f)
-
-                                val nx = center.x + (radarRadius * distanceFactor * cos(nRad)).toFloat()
-                                val ny = center.y + (radarRadius * distanceFactor * sin(nRad)).toFloat()
+                                val fixedAngleDeg = if (totalNodes == 2) {
+                                    // 2 cihaz varsa: Modem sağda (90°), diğer cihaz solda (270°)
+                                    if (node.isGateway) 0f else 180f
+                                } else {
+                                    (idx * (360f / totalNodes)) - 90f
+                                }
+                                val nRad = Math.toRadians(fixedAngleDeg.toDouble())
+                                val nx = center.x + (radarRadius * fixedRadiusFactor * cos(nRad)).toFloat()
+                                val ny = center.y + (radarRadius * fixedRadiusFactor * sin(nRad)).toFloat()
                                 val nodeCenter = Offset(nx, ny)
-                                val baseColor = if (node.isActive) goldIcon else emerald
-                                val nodeColor = baseColor.copy(alpha = proximityAlpha)
 
-                                // Duvar / engel için TEK, sade mavi içbükey çizgi
-                                if (node.hasObstacle) {
+                                // Mesafe yerine sadece yavaş yumuşatılmış renk doygunluğu/opaklığı
+                                val targetAlpha = (1f - ((node.pingDeltaMs / 45f).coerceIn(0f, 1f) * 0.65f)).coerceIn(0.32f, 1f)
+                                val prevAlpha = smoothedAlphaMap[node.ip] ?: targetAlpha
+                                val smoothAlpha = prevAlpha + (targetAlpha - prevAlpha) * 0.08f
+                                smoothedAlphaMap[node.ip] = smoothAlpha
+
+                                val baseColor = if (node.isActive) goldIcon else emerald
+                                val nodeColor = baseColor.copy(alpha = smoothAlpha)
+
+                                // Tüm radarda EN FAZLA 1 ADET mavi içbükey engel çizgisi
+                                if (strongestObstacleNode != null && strongestObstacleNode.index == idx) {
                                     drawSingleConcaveObstacleArc(
                                         fromCenter = center,
                                         toTarget = nodeCenter,
                                         angleRad = nRad,
                                         strength = node.obstacleStrength.coerceIn(0.25f, 1f),
-                                        color = obstacleBlue.copy(alpha = (proximityAlpha * 0.95f).coerceIn(0.4f, 1f))
+                                        color = obstacleBlue.copy(alpha = (smoothAlpha * 0.95f).coerceIn(0.45f, 1f))
                                     )
                                 }
 
@@ -358,7 +351,7 @@ fun RadarScreen(
                                     drawModemIcon(
                                         center = nodeCenter,
                                         color = nodeColor,
-                                        ledColor = emerald.copy(alpha = proximityAlpha),
+                                        ledColor = emerald.copy(alpha = smoothAlpha),
                                         bgColor = iconBg
                                     )
                                 } else {
@@ -369,7 +362,6 @@ fun RadarScreen(
                                     )
                                 }
 
-                                // Simge altında kısa etiket
                                 val shortLabel = if (node.isGateway) "Modem" else node.label.ifBlank { node.ip.substringAfterLast('.') }
                                 labelPaint.color = nodeColor.toArgb()
                                 drawContext.canvas.nativeCanvas.drawText(
@@ -381,17 +373,19 @@ fun RadarScreen(
                             }
                         }
 
-                        // Merkezde sabit OnePlus 15 (sen) simgesi
+                        // Merkezde OnePlus 15 (sen) — baktığın yöne göre hafifçe döner
                         val centerColor = when {
                             snapshot.isCalibrating -> goldIcon
                             motionDetected -> goldIcon
                             else -> emerald
                         }
-                        drawPhoneIcon(
-                            center = center,
-                            color = centerColor,
-                            bgColor = iconBg
-                        )
+                        rotate(degrees = smoothHeading, pivot = center) {
+                            drawPhoneIcon(
+                                center = center,
+                                color = centerColor,
+                                bgColor = iconBg
+                            )
+                        }
                         labelPaint.color = centerColor.toArgb()
                         drawContext.canvas.nativeCanvas.drawText(
                             "OnePlus 15",
@@ -421,7 +415,7 @@ fun RadarScreen(
                     }
                 }
 
-                // Alt özet satırı
+                // Sade alt özet satırı (Yön: ...° kaldırıldı, dış çemberde zaten var)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
@@ -435,7 +429,7 @@ fun RadarScreen(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Şiddet: %${smoothMotion.toInt().coerceIn(0, 100)}  •  Menzil: ${snapshot.estimatedRangeText}  •  Yön: ${smoothHeading.toInt()}°",
+                        text = "Şiddet: %$displayedMotionPct  •  Menzil: ${snapshot.estimatedRangeText}",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = textColor,
@@ -444,76 +438,17 @@ fun RadarScreen(
                     )
                 }
 
-                // Kısa renk açıklaması
+                // Sade renk açıklaması (Ses kaldırıldı)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     LegendDot(color = emerald, label = "Sakin", textColor = subTextColor)
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
                     LegendDot(color = goldIcon, label = "Hareket", textColor = subTextColor)
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
                     LegendArcIndicator(color = obstacleBlue, label = "Engel", textColor = subTextColor)
-                    Spacer(modifier = Modifier.width(10.dp))
-                    LegendDot(color = cyanAcoustic, label = "Ses", textColor = subTextColor)
-                }
-            }
-        }
-
-        // Ses Algılama (Akustik) Kontrol Çubuğu
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = cardBg,
-            border = BorderStroke(
-                1.dp,
-                if (snapshot.acoustic.enabled) cyanAcoustic.copy(alpha = 0.85f) else goldBorder.copy(alpha = 0.7f)
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onToggleAcoustic(!snapshot.acoustic.enabled) }
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (snapshot.acoustic.enabled) {
-                            "Ses Radarı Açık (${if (snapshot.acoustic.isStereo) "Stereo Sol/Sağ" else "Mono"})"
-                        } else {
-                            "Ses Radarı Kapalı (Mikrofon)"
-                        },
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (snapshot.acoustic.enabled) cyanAcoustic else textColor
-                    )
-                    Text(
-                        text = if (snapshot.acoustic.enabled) {
-                            "Seviye: %${snapshot.acoustic.levelScore} (${String.format(Locale.ROOT, "%.0f", snapshot.acoustic.dbLevel)} dB) • Yön: ${snapshot.acoustic.direction.label}"
-                        } else {
-                            "Açıldığında sesin geldiği yönde camgöbeği izler belirir"
-                        },
-                        fontSize = 10.sp,
-                        color = subTextColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (snapshot.acoustic.enabled) cyanAcoustic.copy(alpha = 0.2f) else emeraldDark.copy(alpha = 0.2f),
-                    border = BorderStroke(1.dp, if (snapshot.acoustic.enabled) cyanAcoustic else emerald)
-                ) {
-                    Text(
-                        text = if (snapshot.acoustic.enabled) "Kapat" else "Aç",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (snapshot.acoustic.enabled) cyanAcoustic else emerald,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
                 }
             }
         }
@@ -718,7 +653,7 @@ private fun LegendArcIndicator(
     }
 }
 
-// Tek, sade mavi içbükey engel kavisi (çift çizgi / halo kaldırıldı)
+// Tüm radarda en fazla 1 adet çizilen sade mavi içbükey engel kavisi
 private fun DrawScope.drawSingleConcaveObstacleArc(
     fromCenter: Offset,
     toTarget: Offset,
