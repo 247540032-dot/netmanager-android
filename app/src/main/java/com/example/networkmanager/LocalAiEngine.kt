@@ -2,6 +2,7 @@ package com.example.networkmanager.core
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,6 +71,23 @@ object LocalAiEngine {
             .apply()
     }
 
+    private fun resolveDisplayName(context: Context, uri: Uri, fallback: String): String {
+        if (fallback.isNotBlank()) return fallback
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) cursor.getString(idx) else null
+                    } else {
+                        null
+                    }
+                } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "model.gguf"
+        } catch (_: Exception) {
+            uri.lastPathSegment?.substringAfterLast('/') ?: "model.gguf"
+        }
+    }
+
     /**
      * Cihaz hafızasından seçilen .gguf dosyasını uygulamanın kendi iç klasörüne kopyalar
      * ve doğrudan C++ motoruna yükler. (OnePlus 15 için varsayılan 6 çekirdek, 2048 bağlam)
@@ -77,14 +95,16 @@ object LocalAiEngine {
     suspend fun importAndLoadModel(
         context: Context,
         uri: Uri,
-        displayName: String,
+        displayName: String = "",
         nThreads: Int = 6,
         nCtx: Int = 2048
     ): Boolean = withContext(Dispatchers.IO) {
+        val resolvedName = resolveDisplayName(context, uri, displayName)
+
         if (!nativeLibAvailable) {
             _state.value = LocalAiState(
                 status = LocalAiStatus.ERROR,
-                modelName = displayName,
+                modelName = resolvedName,
                 lastError = "Yerel AI kütüphanesi (netmanager_ai) derlemede eksik."
             )
             return@withContext false
@@ -92,13 +112,13 @@ object LocalAiEngine {
 
         _state.value = LocalAiState(
             status = LocalAiStatus.LOADING,
-            modelName = displayName,
+            modelName = resolvedName,
             lastError = null
         )
 
         try {
             val modelsDir = File(context.filesDir, "models").apply { mkdirs() }
-            val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val safeName = resolvedName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
                 .ifBlank { "model.gguf" }
             val targetFile = File(modelsDir, safeName)
 
@@ -114,19 +134,19 @@ object LocalAiEngine {
             } ?: run {
                 _state.value = LocalAiState(
                     status = LocalAiStatus.ERROR,
-                    modelName = displayName,
+                    modelName = resolvedName,
                     lastError = "Seçilen dosya okunamadı."
                 )
                 return@withContext false
             }
 
-            saveModelInfo(context, displayName, targetFile.absolutePath)
-            return@withContext loadModelFromPath(targetFile.absolutePath, displayName, nThreads, nCtx)
+            saveModelInfo(context, resolvedName, targetFile.absolutePath)
+            return@withContext loadModelFromPath(targetFile.absolutePath, resolvedName, nThreads, nCtx)
         } catch (e: Exception) {
             Log.e(TAG, "Model ice aktarma hatasi", e)
             _state.value = LocalAiState(
                 status = LocalAiStatus.ERROR,
-                modelName = displayName,
+                modelName = resolvedName,
                 lastError = e.message ?: "Model kopyalanırken hata oluştu."
             )
             return@withContext false
