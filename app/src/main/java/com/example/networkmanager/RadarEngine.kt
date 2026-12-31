@@ -2,6 +2,10 @@ package com.example.networkmanager.core
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -13,8 +17,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.log10
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 enum class RadarSensitivity(
@@ -49,6 +55,8 @@ data class RadarNodeStatus(
     val pingDeltaMs: Float,
     val motionScore: Int, // 0..100
     val isActive: Boolean,
+    val hasObstacle: Boolean = false, // Duvar / engel / ani kırılma tahmini (mavi nokta)
+    val obstacleStrength: Float = 0f, // 0f..1f
     val heatHistory: List<Int> = emptyList() // Son 60 saniye yoğunluk (0..100)
 )
 
@@ -87,7 +95,9 @@ data class RadarSnapshot(
     val pingDeviationMs: Float = 0f,
     val motionScore: Int = 0, // 0..100
     val isMotionDetected: Boolean = false,
-    val estimatedRangeText: String = "—",
+    val estimatedDistanceMeters: Float = 1.0f,
+    val estimatedRangeText: String = "~1.0 m",
+    val headingDegrees: Float = 0f, // Pusula yönü (0..360)
     val activeZoneLabel: String? = null,
     val nodeStatuses: List<RadarNodeStatus> = emptyList(),
     val globalHeatHistory: List<Int> = emptyList(), // Son 60 sn genel yoğunluk
@@ -117,6 +127,7 @@ class RadarEngine(private val context: Context) {
     private var lastHeatSecondMs: Long = 0L
     private var currentSecondMaxScore: Int = 0
     private val currentSecondNodeMax = mutableMapOf<String, Int>()
+    private var smoothedDistanceMeters: Float = 1.5f
 
     // Akustik (Mikrofon) durumu
     private var audioRecord: AudioRecord? = null
@@ -124,6 +135,58 @@ class RadarEngine(private val context: Context) {
     private var acousticEnabled: Boolean = false
     private var audioBufferSize: Int = 0
     private var audioShortBuffer: ShortArray = ShortArray(0)
+
+    // Pusula / Yön Sensörü (Sağa-sola dönüşte radar kadranını döndürmek için)
+    private val sensorManager: SensorManager? =
+        context.applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    private var rotationSensor: Sensor? =
+        sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+    private var compassActive: Boolean = false
+    @Volatile
+    private var latestHeadingDegrees: Float = 0f
+    private val rotationMatrix = FloatArray(9)
+    private val orientationAngles = FloatArray(3)
+
+    private val sensorListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+            if (event == null || event.sensor.type != Sensor.TYPE_ROTATION_VECTOR) return
+            try {
+                SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
+                SensorManager.getOrientation(rotationMatrix, orientationAngles)
+                var azimuthDeg = Math.toDegrees(orientationAngles[0].toDouble()).toFloat()
+                if (azimuthDeg < 0f) azimuthDeg += 360f
+                latestHeadingDegrees = azimuthDeg
+            } catch (_: Exception) {
+                // Sensör hatasını yoksay
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
+
+    fun startCompass() {
+        if (compassActive) return
+        val sm = sensorManager ?: return
+        val sensor = rotationSensor ?: sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) ?: return
+        rotationSensor = sensor
+        try {
+            sm.registerListener(sensorListener, sensor, SensorManager.SENSOR_DELAY_UI)
+            compassActive = true
+        } catch (_: Exception) {
+            compassActive = false
+        }
+    }
+
+    fun stopCompass() {
+        if (!compassActive) return
+        try {
+            sensorManager?.unregisterListener(sensorListener)
+        } catch (_: Exception) {
+            // Sessizce kapat
+        } finally {
+            compassActive = false
+        }
+    }
 
     fun resetCalibration() {
         rssiCalibrationBuffer.clear()
@@ -155,6 +218,7 @@ class RadarEngine(private val context: Context) {
 
     fun release() {
         stopAudioInternal()
+        stopCompass()
         acousticEnabled = false
     }
 
@@ -164,7 +228,6 @@ class RadarEngine(private val context: Context) {
         val sampleRate = 16000
         val encoding = AudioFormat.ENCODING_PCM_16BIT
 
-        // Önce Stereo (Sol/Sağ yön tahmini için) dene, desteklenmezse Mono'ya düş
         val attempts = listOf(
             AudioFormat.CHANNEL_IN_STEREO to true,
             AudioFormat.CHANNEL_IN_MONO to false
@@ -306,6 +369,8 @@ class RadarEngine(private val context: Context) {
         nodes: List<RadarTargetNode>,
         sensitivity: RadarSensitivity
     ): RadarSnapshot = withContext(Dispatchers.IO) {
+        startCompass()
+
         val now = System.currentTimeMillis()
         val effectiveNodes = if (nodes.isNotEmpty()) {
             nodes.take(4)
@@ -316,6 +381,9 @@ class RadarEngine(private val context: Context) {
 
         val rssi = readWifiRssiDbm()
         val acoustic = readAcousticState()
+        val distMeters = updateSmoothedDistanceMeters(rssi)
+        val rangeText = formatRangeText(distMeters)
+        val heading = latestHeadingDegrees
 
         // Tüm referans noktalarına paralel ping at
         val pingResults: List<Pair<RadarTargetNode, Float>> = coroutineScope {
@@ -365,6 +433,8 @@ class RadarEngine(private val context: Context) {
                     pingDeltaMs = 0f,
                     motionScore = 0,
                     isActive = false,
+                    hasObstacle = false,
+                    obstacleStrength = 0f,
                     heatHistory = nodeHeatHistories[node.ip]?.toList() ?: emptyList()
                 )
             }
@@ -377,6 +447,9 @@ class RadarEngine(private val context: Context) {
                 baselinePingMs = baselinePing,
                 currentRssiDbm = rssi,
                 currentPingMs = primaryPingMs,
+                estimatedDistanceMeters = distMeters,
+                estimatedRangeText = rangeText,
+                headingDegrees = heading,
                 nodeStatuses = calibratingStatuses,
                 globalHeatHistory = globalHeatHistory.toList(),
                 acoustic = acoustic,
@@ -388,7 +461,7 @@ class RadarEngine(private val context: Context) {
         val rssiDelta = if (rssi in -119..-1) abs(rssi - baselineRssi) else 0f
         val rssiScore = ((rssiDelta / (sensitivity.rssiThresholdDb * 2.2f)) * 100f).coerceIn(0f, 100f)
 
-        // Her referans noktasının sapmasını ve skorunu hesapla
+        // Her referans noktasının sapmasını, engel (duvar/nesne) durumunu ve skorunu hesapla
         val nodeStatuses = pingResults.map { (node, ping) ->
             val nodeBase = baselinePings[node.ip] ?: if (ping > 0f) ping else baselinePing
             val nodeDelta = if (ping > 0f) abs(ping - nodeBase) else 0f
@@ -402,6 +475,12 @@ class RadarEngine(private val context: Context) {
             val isNodeActive = nodeDelta >= sensitivity.pingThresholdMs ||
                 (node.isGateway && rssiDelta >= sensitivity.rssiThresholdDb) ||
                 nodeScore >= 55
+
+            // Engel / duvar / araya giren nesne tahmini (mavi nokta için)
+            val rssiDrop = if (rssi in -119..-1) (baselineRssi - rssi).coerceAtLeast(0f) else 0f
+            val obstacleRaw = ((nodeDelta / (sensitivity.pingThresholdMs * 1.8f)) * 0.65f +
+                (rssiDrop / (sensitivity.rssiThresholdDb * 2.0f)) * 0.35f).coerceIn(0f, 1f)
+            val hasObstacle = obstacleRaw >= 0.42f || isNodeActive
 
             if (!isNodeActive && ping > 0f) {
                 baselinePings[node.ip] = (nodeBase * 0.96f) + (ping * 0.04f)
@@ -421,6 +500,8 @@ class RadarEngine(private val context: Context) {
                 pingDeltaMs = nodeDelta,
                 motionScore = nodeScore,
                 isActive = isNodeActive,
+                hasObstacle = hasObstacle,
+                obstacleStrength = obstacleRaw,
                 heatHistory = nodeHeatHistories[node.ip]?.toList() ?: emptyList()
             )
         }
@@ -437,13 +518,11 @@ class RadarEngine(private val context: Context) {
             null
         }
 
-        // Ortam hareketsizken bazal RSSI'yi yavaşça güncelle
         if (!isMotion && rssi in -119..-1) {
             baselineRssi = (baselineRssi * 0.96f) + (rssi * 0.04f)
             baselinePing = baselinePings[primaryNode.ip] ?: baselinePing
         }
 
-        // 60 Saniye Isı Haritası kovalarını her 1 saniyede bir ilerlet
         if (combinedScore > currentSecondMaxScore) {
             currentSecondMaxScore = combinedScore
         }
@@ -500,7 +579,9 @@ class RadarEngine(private val context: Context) {
             pingDeviationMs = primaryStatus.pingDeltaMs,
             motionScore = combinedScore,
             isMotionDetected = isMotion,
-            estimatedRangeText = estimateRangeText(rssi, isMotion),
+            estimatedDistanceMeters = distMeters,
+            estimatedRangeText = rangeText,
+            headingDegrees = heading,
             activeZoneLabel = activeZoneLabel,
             nodeStatuses = finalStatuses,
             globalHeatHistory = globalHeatHistory.toList(),
@@ -510,7 +591,6 @@ class RadarEngine(private val context: Context) {
         )
     }
 
-    // Tek hedefli geriye dönük uyumluluk metodu
     suspend fun sample(
         targetIp: String,
         sensitivity: RadarSensitivity
@@ -549,13 +629,22 @@ class RadarEngine(private val context: Context) {
         }
     }
 
-    private fun estimateRangeText(rssi: Int, isMotion: Boolean): String {
-        if (!isMotion) return "Sakin"
+    // Log-distance yol kaybı (path loss) modeli ile anlık mesafe hesabı (yumuşatılmış)
+    private fun updateSmoothedDistanceMeters(rssi: Int): Float {
+        val txPowerAt1m = -36.0 // Referans 1 metre sinyal gücü (dBm)
+        val pathLossExponent = 2.7 // İç mekan (ev/oda) zayıflama katsayısı
+        val rawMeters = 10.0.pow((txPowerAt1m - rssi.toDouble()) / (10.0 * pathLossExponent))
+            .toFloat()
+            .coerceIn(0.5f, 35.0f)
+        smoothedDistanceMeters = (smoothedDistanceMeters * 0.72f) + (rawMeters * 0.28f)
+        return smoothedDistanceMeters
+    }
+
+    private fun formatRangeText(meters: Float): String {
         return when {
-            rssi >= -45 -> "~1-3 metre"
-            rssi >= -60 -> "~3-6 metre"
-            rssi >= -72 -> "~6-10 metre"
-            else -> "10+ metre"
+            meters < 1.0f -> "~${String.format(Locale.ROOT, "%.1f", meters)} m"
+            meters < 10.0f -> "~${String.format(Locale.ROOT, "%.1f", meters)} m"
+            else -> "~${meters.toInt()} m"
         }
     }
 }
