@@ -367,10 +367,13 @@ fun NetManagerApp() {
                 } else {
                     devices.joinToString(", ") { "${it.ip} (${it.hostName ?: it.vendor ?: "cihaz"})" }
                 }
-                val prompt = "Sen NetManager adlı rootlu Android ağ yönetim uygulamasının çevrimdışı asistanısın. " +
-                    "Kısa, net ve Türkçe yanıt ver.\nAğdaki cihazlar: $deviceSummary\n" +
-                    "Kullanıcı: $trimmed\nAsistan:"
-                val reply = LocalAiEngine.generate(prompt, maxTokens = 256, temperature = 0.2f)
+                val prompt = "<|im_start|>system\n" +
+                    "Sen NetManager adlı Android ağ yönetim uygulamasının yardımcı asistanısın. " +
+                    "Kısa, net ve Türkçe yanıt ver.\n" +
+                    "Ağdaki cihazlar: $deviceSummary<|im_end|>\n" +
+                    "<|im_start|>user\n$trimmed<|im_end|>\n" +
+                    "<|im_start|>assistant\n"
+                val reply = LocalAiEngine.generate(prompt, maxTokens = 128, temperature = 0.3f)
                 val updated = aiMessages.toMutableList()
                 val idx = updated.indexOf("⏳ Yerel AI düşünüyor...")
                 if (idx >= 0) {
