@@ -39,3 +39,18 @@ target_link_libraries(netmanager_ai
     ${log-lib}
     ${android-lib}
 )
+
+# --- Ag Motorlari (libarpspoof.so ve libtraffic_monitor.so) ---
+add_executable(arpspoof arp_sender.c)
+set_target_properties(arpspoof PROPERTIES
+    OUTPUT_NAME "arpspoof"
+    PREFIX "lib"
+    SUFFIX ".so"
+)
+
+add_executable(traffic_monitor traffic_monitor.c)
+set_target_properties(traffic_monitor PROPERTIES
+    OUTPUT_NAME "traffic_monitor"
+    PREFIX "lib"
+    SUFFIX ".so"
+)
