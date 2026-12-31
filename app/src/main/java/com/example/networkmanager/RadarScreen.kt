@@ -22,12 +22,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -229,33 +231,47 @@ fun RadarScreen(
                             cap = StrokeCap.Round
                         )
 
-                        // Çoklu referans düğümleri ve aktif bölge sektörleri
+                        // Çoklu referans düğümleri: Modem ve Telefon vektörel simgeleri
                         if (!snapshot.isCalibrating && snapshot.nodeStatuses.isNotEmpty()) {
                             val totalNodes = snapshot.nodeStatuses.size.coerceAtLeast(1)
                             val slice = 360f / totalNodes
+                            val iconBg = if (isDarkTheme) Color(0xFF0B110E) else Color(0xFFECF3EF)
+
                             snapshot.nodeStatuses.forEachIndexed { idx, node ->
                                 val angleDeg = (idx * slice) - 90f
                                 val nRad = Math.toRadians(angleDeg.toDouble())
-                                val distFactor = (0.35f + (node.motionScore / 100f) * 0.52f).coerceIn(0.32f, 0.9f)
+                                val distFactor = (0.35f + (node.motionScore / 100f) * 0.50f).coerceIn(0.32f, 0.84f)
                                 val nx = center.x + (maxRadius * distFactor * cos(nRad)).toFloat()
                                 val ny = center.y + (maxRadius * distFactor * sin(nRad)).toFloat()
-                                val dotColor = when {
+                                val iconCenter = Offset(nx, ny)
+                                val nodeColor = when {
                                     node.isActive -> goldIcon
                                     node.isGateway -> emerald
-                                    else -> emerald.copy(alpha = 0.75f)
+                                    else -> emerald.copy(alpha = 0.85f)
                                 }
+
                                 if (node.isActive) {
                                     drawCircle(
-                                        color = goldIcon.copy(alpha = 0.28f),
-                                        radius = 16f,
-                                        center = Offset(nx, ny)
+                                        color = goldIcon.copy(alpha = 0.24f),
+                                        radius = 22.dp.toPx(),
+                                        center = iconCenter
                                     )
                                 }
-                                drawCircle(
-                                    color = dotColor,
-                                    radius = if (node.isGateway) 6.5f else 5f,
-                                    center = Offset(nx, ny)
-                                )
+
+                                if (node.isGateway) {
+                                    drawModemIcon(
+                                        center = iconCenter,
+                                        color = nodeColor,
+                                        ledColor = emerald,
+                                        bgColor = iconBg
+                                    )
+                                } else {
+                                    drawPhoneIcon(
+                                        center = iconCenter,
+                                        color = nodeColor,
+                                        bgColor = iconBg
+                                    )
+                                }
                             }
                         }
 
@@ -421,7 +437,7 @@ fun RadarScreen(
             }
         }
 
-        // Son 60 Saniye Hareket Isı Haritası / Zaman Çizelgesi (Madde 3)
+        // Son 60 Saniye Hareket Isı Haritası / Zaman Çizelgesi
         Card(
             shape = RoundedCornerShape(14.dp),
             backgroundColor = cardBg,
@@ -633,6 +649,144 @@ fun RadarScreen(
 
         Spacer(modifier = Modifier.height(6.dp))
     }
+}
+
+private fun DrawScope.drawModemIcon(
+    center: Offset,
+    color: Color,
+    ledColor: Color,
+    bgColor: Color
+) {
+    val bodyW = 24.dp.toPx()
+    val bodyH = 9.dp.toPx()
+    val strokeW = 1.6.dp.toPx()
+    val left = center.x - bodyW / 2f
+    val top = center.y + 1.dp.toPx()
+
+    // Simgenin arkasında radardan ayırmak için koyu arka plan
+    drawCircle(
+        color = bgColor.copy(alpha = 0.88f),
+        radius = 16.dp.toPx(),
+        center = center
+    )
+
+    // Sol ve sağ antenler
+    drawLine(
+        color = color,
+        start = Offset(left + bodyW * 0.20f, top),
+        end = Offset(left + bodyW * 0.08f, top - 11.dp.toPx()),
+        strokeWidth = strokeW,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = color,
+        start = Offset(left + bodyW * 0.80f, top),
+        end = Offset(left + bodyW * 0.92f, top - 11.dp.toPx()),
+        strokeWidth = strokeW,
+        cap = StrokeCap.Round
+    )
+
+    // Antenler arası 2 adet Wi-Fi sinyal yayı
+    val arcCenterX = center.x
+    val arcCenterY = top - 2.dp.toPx()
+    drawArc(
+        color = color.copy(alpha = 0.85f),
+        startAngle = 225f,
+        sweepAngle = 90f,
+        useCenter = false,
+        topLeft = Offset(arcCenterX - 5.dp.toPx(), arcCenterY - 5.dp.toPx()),
+        size = Size(10.dp.toPx(), 10.dp.toPx()),
+        style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round)
+    )
+    drawArc(
+        color = color,
+        startAngle = 225f,
+        sweepAngle = 90f,
+        useCenter = false,
+        topLeft = Offset(arcCenterX - 8.5.dp.toPx(), arcCenterY - 8.5.dp.toPx()),
+        size = Size(17.dp.toPx(), 17.dp.toPx()),
+        style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round)
+    )
+
+    // Router gövdesi
+    drawRoundRect(
+        color = bgColor,
+        topLeft = Offset(left, top),
+        size = Size(bodyW, bodyH),
+        cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
+    )
+    drawRoundRect(
+        color = color,
+        topLeft = Offset(left, top),
+        size = Size(bodyW, bodyH),
+        cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx()),
+        style = Stroke(width = strokeW)
+    )
+
+    // Ön panel LED ışıkları
+    val ledY = top + bodyH / 2f
+    drawLine(
+        color = color.copy(alpha = 0.85f),
+        start = Offset(left + 3.dp.toPx(), ledY),
+        end = Offset(left + 6.dp.toPx(), ledY),
+        strokeWidth = 1.4.dp.toPx(),
+        cap = StrokeCap.Round
+    )
+    drawCircle(color = color.copy(alpha = 0.8f), radius = 1.dp.toPx(), center = Offset(left + 12.5.dp.toPx(), ledY))
+    drawCircle(color = color.copy(alpha = 0.8f), radius = 1.dp.toPx(), center = Offset(left + 16.dp.toPx(), ledY))
+    drawCircle(color = ledColor, radius = 1.3.dp.toPx(), center = Offset(left + 19.5.dp.toPx(), ledY))
+}
+
+private fun DrawScope.drawPhoneIcon(
+    center: Offset,
+    color: Color,
+    bgColor: Color
+) {
+    val phoneW = 13.dp.toPx()
+    val phoneH = 22.dp.toPx()
+    val strokeW = 1.6.dp.toPx()
+    val left = center.x - phoneW / 2f
+    val top = center.y - phoneH / 2f
+
+    // Simgenin arkasında radardan ayırmak için koyu arka plan
+    drawCircle(
+        color = bgColor.copy(alpha = 0.88f),
+        radius = 15.dp.toPx(),
+        center = center
+    )
+
+    // Dış kasa
+    drawRoundRect(
+        color = bgColor,
+        topLeft = Offset(left, top),
+        size = Size(phoneW, phoneH),
+        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+    )
+    drawRoundRect(
+        color = color,
+        topLeft = Offset(left, top),
+        size = Size(phoneW, phoneH),
+        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+        style = Stroke(width = strokeW)
+    )
+
+    // Üst ahize çizgisi
+    drawLine(
+        color = color.copy(alpha = 0.9f),
+        start = Offset(center.x - 2.6.dp.toPx(), top + 3.dp.toPx()),
+        end = Offset(center.x + 2.6.dp.toPx(), top + 3.dp.toPx()),
+        strokeWidth = 1.1.dp.toPx(),
+        cap = StrokeCap.Round
+    )
+
+    // Alt home / gezinme çubuğu
+    drawLine(
+        color = color.copy(alpha = 0.8f),
+        start = Offset(center.x - 2.8.dp.toPx(), top + phoneH - 3.dp.toPx()),
+        end = Offset(center.x + 2.8.dp.toPx(), top + phoneH - 3.dp.toPx()),
+        strokeWidth = 1.1.dp.toPx(),
+        cap = StrokeCap.Round
+    )
 }
 
 @Composable
