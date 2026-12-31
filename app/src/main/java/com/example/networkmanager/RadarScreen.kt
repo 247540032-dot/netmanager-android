@@ -34,6 +34,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.networkmanager.core.AcousticDirection
+import com.example.networkmanager.core.RadarNodeStatus
 import com.example.networkmanager.core.RadarSample
 import com.example.networkmanager.core.RadarSensitivity
 import com.example.networkmanager.core.RadarSnapshot
@@ -48,9 +50,9 @@ fun RadarScreen(
     targetLabel: String,
     onCalibrate: () -> Unit,
     onSensitivityChange: (RadarSensitivity) -> Unit,
+    onToggleAcoustic: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val bgColor = if (isDarkTheme) Color(0xFF0E1411) else Color(0xFFF4F7F5)
     val cardBg = if (isDarkTheme) Color(0xFF151E1A) else Color(0xFFFFFFFF)
     val textColor = if (isDarkTheme) Color(0xFFECF3EF) else Color(0xFF16211B)
     val subTextColor = if (isDarkTheme) Color(0xFF9EB0A6) else Color(0xFF5A6B62)
@@ -58,12 +60,15 @@ fun RadarScreen(
     val emeraldDark = Color(0xFF0B6E4F)
     val goldBorder = if (isDarkTheme) Color(0xFF8C7332) else Color(0xFFD1B36A)
     val goldIcon = if (isDarkTheme) Color(0xFFD4AF37) else Color(0xFFC49B2A)
+    val cyanAcoustic = Color(0xFF38BDF8)
     val dangerRed = Color(0xFFEF4444)
 
     val motionDetected = !snapshot.isCalibrating && snapshot.isMotionDetected
+    val soundDetected = snapshot.acoustic.enabled && snapshot.acoustic.isSoundDetected
     val accentColor = when {
         snapshot.isCalibrating -> goldIcon
         motionDetected -> goldIcon
+        soundDetected -> cyanAcoustic
         else -> emerald
     }
 
@@ -77,6 +82,15 @@ fun RadarScreen(
         ),
         label = "sweep_angle"
     )
+    val pulseProgress by infiniteTransition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1100, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "acoustic_pulse"
+    )
 
     Column(
         modifier = modifier
@@ -84,13 +98,17 @@ fun RadarScreen(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Ana Sonar / Radar Kartı
+        // Ana Hibrit Sonar / Radar Kartı
         Card(
             shape = RoundedCornerShape(16.dp),
             backgroundColor = cardBg,
             border = BorderStroke(
                 width = 1.dp,
-                color = if (motionDetected) goldIcon else goldBorder.copy(alpha = 0.85f)
+                color = when {
+                    motionDetected -> goldIcon
+                    soundDetected -> cyanAcoustic
+                    else -> goldBorder.copy(alpha = 0.85f)
+                }
             ),
             elevation = 0.dp,
             modifier = Modifier.fillMaxWidth()
@@ -104,7 +122,7 @@ fun RadarScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(230.dp)
+                        .size(236.dp)
                         .clip(CircleShape)
                         .background(if (isDarkTheme) Color(0xFF0B110E) else Color(0xFFECF3EF)),
                     contentAlignment = Alignment.Center
@@ -119,7 +137,7 @@ fun RadarScreen(
                         // Eş merkezli halkalar
                         listOf(0.28f, 0.56f, 0.82f, 1f).forEach { factor ->
                             drawCircle(
-                                color = if (factor == 1f) accentColor.copy(alpha = 0.7f) else ringColor,
+                                color = if (factor == 1f) accentColor.copy(alpha = 0.72f) else ringColor,
                                 radius = maxRadius * factor,
                                 center = center,
                                 style = Stroke(width = if (factor == 1f) 2.5f else 1.2f)
@@ -139,6 +157,51 @@ fun RadarScreen(
                             end = Offset(center.x, center.y + maxRadius),
                             strokeWidth = 1f
                         )
+
+                        // Akustik yön sektörü ve genişleyen ses halkası (Camgöbeği)
+                        if (soundDetected) {
+                            val startAngle = when (snapshot.acoustic.direction) {
+                                AcousticDirection.LEFT -> 125f
+                                AcousticDirection.RIGHT -> -55f
+                                AcousticDirection.CENTER -> -135f
+                                AcousticDirection.NONE -> 0f
+                            }
+                            val arcSweep = when (snapshot.acoustic.direction) {
+                                AcousticDirection.CENTER -> 90f
+                                else -> 110f
+                            }
+                            drawArc(
+                                color = cyanAcoustic.copy(alpha = 0.22f * (1f - pulseProgress * 0.4f)),
+                                startAngle = startAngle,
+                                sweepAngle = arcSweep,
+                                useCenter = true,
+                                topLeft = Offset(center.x - maxRadius, center.y - maxRadius),
+                                size = Size(maxRadius * 2f, maxRadius * 2f)
+                            )
+                            drawCircle(
+                                color = cyanAcoustic.copy(alpha = (1f - pulseProgress) * 0.75f),
+                                radius = maxRadius * pulseProgress,
+                                center = center,
+                                style = Stroke(width = 3f)
+                            )
+
+                            // Ses yönünde yanıp sönen akustik izler
+                            val acousticCenterAngle = startAngle + (arcSweep / 2f)
+                            val aRad = Math.toRadians(acousticCenterAngle.toDouble())
+                            val dist = maxRadius * (0.45f + (snapshot.acoustic.levelScore / 100f) * 0.42f)
+                            val ax = center.x + (dist * cos(aRad)).toFloat()
+                            val ay = center.y + (dist * sin(aRad)).toFloat()
+                            drawCircle(
+                                color = cyanAcoustic.copy(alpha = 0.3f),
+                                radius = 15f,
+                                center = Offset(ax, ay)
+                            )
+                            drawCircle(
+                                color = cyanAcoustic,
+                                radius = 6f,
+                                center = Offset(ax, ay)
+                            )
+                        }
 
                         // Dönen tarama yayı (Sweep)
                         drawArc(
@@ -166,27 +229,33 @@ fun RadarScreen(
                             cap = StrokeCap.Round
                         )
 
-                        // Hareket izi noktaları (blip)
-                        if (!snapshot.isCalibrating && snapshot.samples.isNotEmpty()) {
-                            val recent = snapshot.samples.takeLast(5)
-                            recent.forEachIndexed { idx, s ->
-                                if (s.motionScore >= 25) {
-                                    val angleRad = Math.toRadians(((idx * 68) + 25).toDouble())
-                                    val distFactor = (0.25f + (s.motionScore / 100f) * 0.65f).coerceIn(0.2f, 0.9f)
-                                    val bx = center.x + (maxRadius * distFactor * cos(angleRad)).toFloat()
-                                    val by = center.y + (maxRadius * distFactor * sin(angleRad)).toFloat()
-                                    val dotColor = if (s.isMotionDetected) goldIcon else emerald
+                        // Çoklu referans düğümleri ve aktif bölge sektörleri
+                        if (!snapshot.isCalibrating && snapshot.nodeStatuses.isNotEmpty()) {
+                            val totalNodes = snapshot.nodeStatuses.size.coerceAtLeast(1)
+                            val slice = 360f / totalNodes
+                            snapshot.nodeStatuses.forEachIndexed { idx, node ->
+                                val angleDeg = (idx * slice) - 90f
+                                val nRad = Math.toRadians(angleDeg.toDouble())
+                                val distFactor = (0.35f + (node.motionScore / 100f) * 0.52f).coerceIn(0.32f, 0.9f)
+                                val nx = center.x + (maxRadius * distFactor * cos(nRad)).toFloat()
+                                val ny = center.y + (maxRadius * distFactor * sin(nRad)).toFloat()
+                                val dotColor = when {
+                                    node.isActive -> goldIcon
+                                    node.isGateway -> emerald
+                                    else -> emerald.copy(alpha = 0.75f)
+                                }
+                                if (node.isActive) {
                                     drawCircle(
-                                        color = dotColor.copy(alpha = 0.25f),
-                                        radius = 12f,
-                                        center = Offset(bx, by)
-                                    )
-                                    drawCircle(
-                                        color = dotColor,
-                                        radius = 5f,
-                                        center = Offset(bx, by)
+                                        color = goldIcon.copy(alpha = 0.28f),
+                                        radius = 16f,
+                                        center = Offset(nx, ny)
                                     )
                                 }
+                                drawCircle(
+                                    color = dotColor,
+                                    radius = if (node.isGateway) 6.5f else 5f,
+                                    center = Offset(nx, ny)
+                                )
                             }
                         }
 
@@ -201,8 +270,8 @@ fun RadarScreen(
                     // Radar içi durum rozeti
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = (if (isDarkTheme) Color(0xFF0E1411) else Color.White).copy(alpha = 0.88f),
-                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.75f))
+                        color = (if (isDarkTheme) Color(0xFF0E1411) else Color.White).copy(alpha = 0.9f),
+                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.8f))
                     ) {
                         Column(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -230,8 +299,24 @@ fun RadarScreen(
                                         fontWeight = FontWeight.Bold,
                                         color = goldIcon
                                     )
+                                    val zone = snapshot.activeZoneLabel ?: targetLabel
                                     Text(
-                                        text = "Aktivite: %${snapshot.motionScore} • Dalga Kırılması",
+                                        text = "Bölge: $zone • %${snapshot.motionScore}",
+                                        fontSize = 10.sp,
+                                        color = textColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                soundDetected -> {
+                                    Text(
+                                        text = "SES ALGILANDI!",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = cyanAcoustic
+                                    )
+                                    Text(
+                                        text = "Yön: ${snapshot.acoustic.direction.label} • %${snapshot.acoustic.levelScore}",
                                         fontSize = 10.sp,
                                         color = textColor
                                     )
@@ -268,11 +353,133 @@ fun RadarScreen(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Hareket Şiddeti: %${snapshot.motionScore}  •  Menzil: ${snapshot.estimatedRangeText}",
-                        fontSize = 12.sp,
+                        text = "Şiddet: %${snapshot.motionScore}  •  Menzil: ${snapshot.estimatedRangeText}  •  ${snapshot.nodeStatuses.size.coerceAtLeast(1)} Çapa",
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
+                        color = textColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        // Ses Algılama (Akustik) Kontrol Çubuğu
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = cardBg,
+            border = BorderStroke(
+                1.dp,
+                if (snapshot.acoustic.enabled) cyanAcoustic.copy(alpha = 0.85f) else goldBorder.copy(alpha = 0.7f)
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onToggleAcoustic(!snapshot.acoustic.enabled) }
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (snapshot.acoustic.enabled) {
+                            "Ses Radarı Açık (${if (snapshot.acoustic.isStereo) "Stereo Sol/Sağ" else "Mono"})"
+                        } else {
+                            "Ses Radarı Kapalı (Mikrofon)"
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (snapshot.acoustic.enabled) cyanAcoustic else textColor
+                    )
+                    Text(
+                        text = if (snapshot.acoustic.enabled) {
+                            "Seviye: %${snapshot.acoustic.levelScore} (${String.format(Locale.ROOT, "%.0f", snapshot.acoustic.dbLevel)} dB) • Yön: ${snapshot.acoustic.direction.label}"
+                        } else {
+                            "Açıldığında sesin geldiği yönde camgöbeği izler belirir"
+                        },
+                        fontSize = 10.sp,
+                        color = subTextColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (snapshot.acoustic.enabled) cyanAcoustic.copy(alpha = 0.2f) else emeraldDark.copy(alpha = 0.2f),
+                    border = BorderStroke(1.dp, if (snapshot.acoustic.enabled) cyanAcoustic else emerald)
+                ) {
+                    Text(
+                        text = if (snapshot.acoustic.enabled) "Kapat" else "Aç",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (snapshot.acoustic.enabled) cyanAcoustic else emerald,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+        }
+
+        // Son 60 Saniye Hareket Isı Haritası / Zaman Çizelgesi (Madde 3)
+        Card(
+            shape = RoundedCornerShape(14.dp),
+            backgroundColor = cardBg,
+            border = BorderStroke(1.dp, goldBorder.copy(alpha = 0.8f)),
+            elevation = 0.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Son 60 Saniye Isı Haritası",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
                         color = textColor
                     )
+                    Text(
+                        text = "${snapshot.globalHeatHistory.size}/60 sn",
+                        fontSize = 11.sp,
+                        color = subTextColor,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+
+                HeatMapStrip(
+                    history = snapshot.globalHeatHistory,
+                    emerald = emerald,
+                    goldIcon = goldIcon,
+                    dangerRed = dangerRed,
+                    emptyColor = if (isDarkTheme) Color(0xFF1E2924) else Color(0xFFE3EBE7),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(22.dp)
+                )
+
+                // Çoklu referans noktaları durum listesi
+                if (snapshot.nodeStatuses.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        snapshot.nodeStatuses.forEach { node ->
+                            NodeStatusRow(
+                                node = node,
+                                textColor = textColor,
+                                subTextColor = subTextColor,
+                                emerald = emerald,
+                                goldIcon = goldIcon,
+                                dangerRed = dangerRed,
+                                emptyColor = if (isDarkTheme) Color(0xFF1E2924) else Color(0xFFE3EBE7)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -314,7 +521,7 @@ fun RadarScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(86.dp)
+                        .height(80.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (isDarkTheme) Color(0xFF0B100E) else Color(0xFFF0F5F2))
                 ) {
@@ -424,34 +631,90 @@ fun RadarScreen(
             }
         }
 
-        // Hedef Bilgisi & Kısa Açıklama
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = cardBg,
-            border = BorderStroke(1.dp, goldBorder.copy(alpha = 0.7f)),
-            modifier = Modifier.fillMaxWidth()
+        Spacer(modifier = Modifier.height(6.dp))
+    }
+}
+
+@Composable
+private fun NodeStatusRow(
+    node: RadarNodeStatus,
+    textColor: Color,
+    subTextColor: Color,
+    emerald: Color,
+    goldIcon: Color,
+    dangerRed: Color,
+    emptyColor: Color
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = "Hedef: $targetLabel",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = textColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "Modem ile cihaz arasındaki Wi-Fi sinyal (RSSI) ve ping gecikme dalgalanmalarını ölçerek ortam hareketini tahmin eder.",
-                    fontSize = 11.sp,
-                    color = subTextColor
-                )
-            }
+            Text(
+                text = if (node.isGateway) "★ ${node.label} (${node.ip})" else "• ${node.label} (${node.ip})",
+                fontSize = 11.sp,
+                fontWeight = if (node.isActive) FontWeight.Bold else FontWeight.Medium,
+                color = if (node.isActive) goldIcon else textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "%${node.motionScore} • +${String.format(Locale.ROOT, "%.1f", node.pingDeltaMs)}ms",
+                fontSize = 10.sp,
+                color = if (node.isActive) goldIcon else subTextColor,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+        HeatMapStrip(
+            history = node.heatHistory,
+            emerald = emerald,
+            goldIcon = goldIcon,
+            dangerRed = dangerRed,
+            emptyColor = emptyColor,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+        )
+    }
+}
+
+@Composable
+private fun HeatMapStrip(
+    history: List<Int>,
+    emerald: Color,
+    goldIcon: Color,
+    dangerRed: Color,
+    emptyColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.clip(RoundedCornerShape(4.dp))) {
+        val totalSlots = 60
+        val slotW = size.width / totalSlots
+        val gap = (slotW * 0.16f).coerceAtLeast(1f)
+        val barW = (slotW - gap).coerceAtLeast(1f)
+        val padded = if (history.size < totalSlots) {
+            List(totalSlots - history.size) { -1 } + history
+        } else {
+            history.takeLast(totalSlots)
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
+        padded.forEachIndexed { idx, value ->
+            val color = when {
+                value < 0 -> emptyColor
+                value < 30 -> emerald.copy(alpha = 0.55f)
+                value < 60 -> emerald
+                value < 80 -> goldIcon
+                else -> dangerRed
+            }
+            drawRect(
+                color = color,
+                topLeft = Offset(idx * slotW, 0f),
+                size = Size(barW, size.height)
+            )
+        }
     }
 }
 
