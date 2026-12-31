@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
@@ -37,7 +38,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.networkmanager.core.AcousticDirection
-import com.example.networkmanager.core.RadarNodeStatus
 import com.example.networkmanager.core.RadarSample
 import com.example.networkmanager.core.RadarSensitivity
 import com.example.networkmanager.core.RadarSnapshot
@@ -113,7 +113,7 @@ fun RadarScreen(
                 lastNanos = nowNanos
 
                 // En kısa açısal fark (shortest-path angular interpolation)
-                var diff = (targetHeading - smoothHeading + 540f) % 360f - 180f
+                val diff = (targetHeading - smoothHeading + 540f) % 360f - 180f
                 val headingLerp = (dt * 12f).coerceIn(0.05f, 0.45f)
                 smoothHeading = (smoothHeading + diff * headingLerp + 360f) % 360f
 
@@ -124,8 +124,8 @@ fun RadarScreen(
         }
     }
 
-    val gatewayNode = snapshot.nodeStatuses.firstOrNull { it.isGateway }
-    val clientNodes = snapshot.nodeStatuses.filter { !it.isGateway }
+    // Merkezde OnePlus 15 (sen) olacağı için modem ve diğer cihazların tamamı çevrede konumlanır
+    val surroundingNodes = snapshot.nodeStatuses
     val iconBg = if (isDarkTheme) Color(0xFF0B110E) else Color(0xFFECF3EF)
 
     Column(
@@ -134,7 +134,7 @@ fun RadarScreen(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Ana 120 Hz Taktiksel Pusula & Radar Kartı
+        // Ana 120 Hz Taktiksel Ego-Centric Pusula & Radar Kartı
         Card(
             shape = RoundedCornerShape(16.dp),
             backgroundColor = cardBg,
@@ -158,7 +158,7 @@ fun RadarScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(252.dp)
+                        .size(258.dp)
                         .clip(CircleShape)
                         .background(iconBg),
                     contentAlignment = Alignment.Center
@@ -205,7 +205,7 @@ fun RadarScreen(
                             )
                         }
 
-                        // Eksen çizgileri (dönüşle uyumlu çapraz ve dik)
+                        // Eksen çizgileri (pusula dönüşüyle uyumlu)
                         for (i in 0 until 4) {
                             val aRad = Math.toRadians((i * 45.0) - smoothHeading.toDouble())
                             val dx = (radarRadius * cos(aRad)).toFloat()
@@ -217,6 +217,27 @@ fun RadarScreen(
                                 strokeWidth = 1f
                             )
                         }
+
+                        // Saat 12 yönünde (ön kısım) sabit Yön Oku (Heading Pointer)
+                        val pointerTipY = center.y - radarRadius - 2.dp.toPx()
+                        val pointerPath = Path().apply {
+                            moveTo(center.x, pointerTipY)
+                            lineTo(center.x - 6.dp.toPx(), pointerTipY - 9.dp.toPx())
+                            lineTo(center.x + 6.dp.toPx(), pointerTipY - 9.dp.toPx())
+                            close()
+                        }
+                        drawPath(
+                            path = pointerPath,
+                            color = accentColor
+                        )
+                        // Merkezin ön tarafından ileri bakan ince bakış oku çizgisi
+                        drawLine(
+                            color = accentColor.copy(alpha = 0.55f),
+                            start = Offset(center.x, center.y - 18.dp.toPx()),
+                            end = Offset(center.x, center.y - radarRadius * 0.42f),
+                            strokeWidth = 1.6.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
 
                         // Akustik yön sektörü ve genişleyen ses halkası (Camgöbeği)
                         if (soundDetected) {
@@ -288,7 +309,7 @@ fun RadarScreen(
                             cap = StrokeCap.Round
                         )
 
-                        // Merkezden dışa yayılan hafif modem sinyal halkası
+                        // Merkezden (OnePlus 15) dışa yayılan hafif sonar halkası
                         drawCircle(
                             color = emerald.copy(alpha = (1f - pulseProgress) * 0.38f),
                             radius = radarRadius * (0.14f + pulseProgress * 0.36f),
@@ -296,85 +317,90 @@ fun RadarScreen(
                             style = Stroke(width = 1.6f)
                         )
 
-                        // Çevredeki bağlı telefonlar / cihazlar (pusula açısına göre döner)
-                        if (!snapshot.isCalibrating && clientNodes.isNotEmpty()) {
-                            val totalClients = clientNodes.size.coerceAtLeast(1)
-                            val slice = 360f / totalClients
-                            clientNodes.forEachIndexed { idx, node ->
+                        // Çevredeki Modem ve bağlı diğer cihazlar (pusula açısına göre döner)
+                        if (!snapshot.isCalibrating && surroundingNodes.isNotEmpty()) {
+                            val totalNodes = surroundingNodes.size.coerceAtLeast(1)
+                            val slice = 360f / totalNodes
+                            surroundingNodes.forEachIndexed { idx, node ->
                                 val baseWorldAngle = (idx * slice) - 90f
                                 val rotatedAngleDeg = baseWorldAngle - smoothHeading
                                 val nRad = Math.toRadians(rotatedAngleDeg.toDouble())
-                                val distFactor = (0.48f + (node.motionScore / 100f) * 0.32f).coerceIn(0.46f, 0.80f)
+                                val distFactor = if (node.isGateway) {
+                                    (0.56f + (node.motionScore / 100f) * 0.22f).coerceIn(0.52f, 0.78f)
+                                } else {
+                                    (0.60f + (node.motionScore / 100f) * 0.22f).coerceIn(0.56f, 0.82f)
+                                }
                                 val nx = center.x + (radarRadius * distFactor * cos(nRad)).toFloat()
                                 val ny = center.y + (radarRadius * distFactor * sin(nRad)).toFloat()
-                                val phoneCenter = Offset(nx, ny)
-                                val phoneColor = if (node.isActive) goldIcon else emerald.copy(alpha = 0.9f)
+                                val nodeCenter = Offset(nx, ny)
+                                val nodeColor = if (node.isActive) goldIcon else emerald.copy(alpha = 0.92f)
 
-                                // Modem ile telefon arasındaki sinyal çizgisi
+                                // OnePlus 15 ile cihaz arasındaki sinyal çizgisi
                                 drawLine(
-                                    color = if (node.hasObstacle) obstacleBlue.copy(alpha = 0.35f) else phoneColor.copy(alpha = 0.18f),
+                                    color = if (node.hasObstacle) obstacleBlue.copy(alpha = 0.32f) else nodeColor.copy(alpha = 0.20f),
                                     start = center,
-                                    end = phoneCenter,
+                                    end = nodeCenter,
                                     strokeWidth = 1.2f
                                 )
 
-                                // Duvar / engel / araya giren nesne için küçük mavi nokta
+                                // Duvar / engel / araya giren nesne için İÇBÜKEY MAVİ ENGEL KAVİSİ
                                 if (node.hasObstacle) {
-                                    val midX = center.x + (phoneCenter.x - center.x) * 0.50f
-                                    val midY = center.y + (phoneCenter.y - center.y) * 0.50f
-                                    val obsCenter = Offset(midX, midY)
-                                    val obsRadius = 3.2.dp.toPx() + (node.obstacleStrength * 1.4.dp.toPx())
-                                    drawCircle(
-                                        color = obstacleBlue.copy(alpha = (1f - pulseProgress) * 0.45f),
-                                        radius = obsRadius + (pulseProgress * 5.dp.toPx()),
-                                        center = obsCenter
-                                    )
-                                    drawCircle(
-                                        color = obstacleBlue,
-                                        radius = obsRadius,
-                                        center = obsCenter
+                                    drawConcaveObstacleArc(
+                                        fromCenter = center,
+                                        toTarget = nodeCenter,
+                                        angleRad = nRad,
+                                        strength = node.obstacleStrength.coerceIn(0.25f, 1f),
+                                        pulseProgress = pulseProgress,
+                                        color = obstacleBlue
                                     )
                                 }
 
                                 if (node.isActive) {
                                     drawCircle(
                                         color = goldIcon.copy(alpha = 0.24f),
-                                        radius = 19.dp.toPx(),
-                                        center = phoneCenter
+                                        radius = 20.dp.toPx(),
+                                        center = nodeCenter
                                     )
                                 }
 
-                                drawPhoneIcon(
-                                    center = phoneCenter,
-                                    color = phoneColor,
-                                    bgColor = iconBg
-                                )
+                                if (node.isGateway) {
+                                    drawModemIcon(
+                                        center = nodeCenter,
+                                        color = nodeColor,
+                                        ledColor = emerald,
+                                        bgColor = iconBg
+                                    )
+                                } else {
+                                    drawPhoneIcon(
+                                        center = nodeCenter,
+                                        color = nodeColor,
+                                        bgColor = iconBg
+                                    )
+                                }
                             }
                         }
 
-                        // Merkezde sabit Modem (Gateway) simgesi — "HAREKET ALGILANDI" yazısı kaldırıldı
-                        val centerNodeActive = gatewayNode?.isActive == true
-                        val modemColor = when {
+                        // Merkezde sabit OnePlus 15 (sen) simgesi
+                        val centerColor = when {
                             snapshot.isCalibrating -> goldIcon
-                            centerNodeActive -> goldIcon
+                            motionDetected -> goldIcon
                             else -> emerald
                         }
-                        if (centerNodeActive) {
+                        if (motionDetected) {
                             drawCircle(
-                                color = goldIcon.copy(alpha = 0.22f),
-                                radius = 23.dp.toPx(),
+                                color = goldIcon.copy(alpha = 0.20f),
+                                radius = 22.dp.toPx(),
                                 center = center
                             )
                         }
-                        drawModemIcon(
+                        drawPhoneIcon(
                             center = center,
-                            color = modemColor,
-                            ledColor = emerald,
+                            color = centerColor,
                             bgColor = iconBg
                         )
                     }
 
-                    // Sadece kalibrasyon sırasında merkezde küçük yüzde rozeti göster
+                    // Sadece kalibrasyon sırasında küçük yüzde rozeti göster
                     if (snapshot.isCalibrating) {
                         val pct = (snapshot.calibrationProgress * 100).toInt().coerceIn(0, 100)
                         Surface(
@@ -417,7 +443,7 @@ fun RadarScreen(
                     )
                 }
 
-                // Kısa renk açıklaması (Engel mavi nokta dahil)
+                // Kısa renk açıklaması
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
@@ -427,7 +453,7 @@ fun RadarScreen(
                     Spacer(modifier = Modifier.width(10.dp))
                     LegendDot(color = goldIcon, label = "Hareket", textColor = subTextColor)
                     Spacer(modifier = Modifier.width(10.dp))
-                    LegendDot(color = obstacleBlue, label = "Engel", textColor = subTextColor)
+                    LegendArcIndicator(color = obstacleBlue, label = "Engel", textColor = subTextColor)
                     Spacer(modifier = Modifier.width(10.dp))
                     LegendDot(color = cyanAcoustic, label = "Ses", textColor = subTextColor)
                 }
@@ -491,70 +517,7 @@ fun RadarScreen(
             }
         }
 
-        // Son 60 Saniye Hareket Isı Haritası / Zaman Çizelgesi
-        Card(
-            shape = RoundedCornerShape(14.dp),
-            backgroundColor = cardBg,
-            border = BorderStroke(1.dp, goldBorder.copy(alpha = 0.8f)),
-            elevation = 0.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Son 60 Saniye Isı Haritası",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = textColor
-                    )
-                    Text(
-                        text = "${snapshot.globalHeatHistory.size}/60 sn",
-                        fontSize = 11.sp,
-                        color = subTextColor,
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
-
-                HeatMapStrip(
-                    history = snapshot.globalHeatHistory,
-                    emerald = emerald,
-                    goldIcon = goldIcon,
-                    dangerRed = dangerRed,
-                    emptyColor = if (isDarkTheme) Color(0xFF1E2924) else Color(0xFFE3EBE7),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(22.dp)
-                )
-
-                if (snapshot.nodeStatuses.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        snapshot.nodeStatuses.forEach { node ->
-                            NodeStatusRow(
-                                node = node,
-                                textColor = textColor,
-                                subTextColor = subTextColor,
-                                emerald = emerald,
-                                goldIcon = goldIcon,
-                                obstacleBlue = obstacleBlue,
-                                dangerRed = dangerRed,
-                                emptyColor = if (isDarkTheme) Color(0xFF1E2924) else Color(0xFFE3EBE7)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Sinyal Kırılması & Jitter Dalga Grafiği (Yumuşak eğri)
+        // Sinyal Kırılması & Jitter Dalga Grafiği (Son 60 sn ısı haritası kaldırıldı, çok daha ferah)
         Card(
             shape = RoundedCornerShape(14.dp),
             backgroundColor = cardBg,
@@ -591,7 +554,7 @@ fun RadarScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(80.dp)
+                        .height(84.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (isDarkTheme) Color(0xFF0B100E) else Color(0xFFF0F5F2))
                 ) {
@@ -727,6 +690,86 @@ private fun LegendDot(
     }
 }
 
+@Composable
+private fun LegendArcIndicator(
+    color: Color,
+    label: String,
+    textColor: Color
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Canvas(modifier = Modifier.size(width = 9.dp, height = 7.dp)) {
+            val p = Path().apply {
+                moveTo(0f, size.height)
+                quadraticBezierTo(size.width / 2f, -size.height * 0.2f, size.width, size.height)
+            }
+            drawPath(
+                path = p,
+                color = color,
+                style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
+            )
+        }
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            color = textColor
+        )
+    }
+}
+
+// İki cihaz arasındaki sinyal çizgisini dik kesen, hedef cihaza doğru içbükey mavi engel kavisi
+private fun DrawScope.drawConcaveObstacleArc(
+    fromCenter: Offset,
+    toTarget: Offset,
+    angleRad: Double,
+    strength: Float,
+    pulseProgress: Float,
+    color: Color
+) {
+    val midX = fromCenter.x + (toTarget.x - fromCenter.x) * 0.50f
+    val midY = fromCenter.y + (toTarget.y - fromCenter.y) * 0.50f
+
+    // Sinyal doğrultusu (radial) ve ona dik olan teğet doğrultu (tangent)
+    val dirX = cos(angleRad).toFloat()
+    val dirY = sin(angleRad).toFloat()
+    val perpX = -dirY
+    val perpY = dirX
+
+    val halfSpan = 10.dp.toPx() + (strength * 5.dp.toPx())
+    val curveDepth = 7.dp.toPx() + (strength * 3.dp.toPx()) // Cihaza doğru içbükey derinlik
+
+    val p1 = Offset(midX + perpX * halfSpan, midY + perpY * halfSpan)
+    val p2 = Offset(midX - perpX * halfSpan, midY - perpY * halfSpan)
+    // Kontrol noktası merkeze (OnePlus 15) doğru çekilerek kalkan/içbükey etki verilir
+    val ctrl = Offset(midX - dirX * curveDepth, midY - dirY * curveDepth)
+
+    val arcPath = Path().apply {
+        moveTo(p1.x, p1.y)
+        quadraticBezierTo(ctrl.x, ctrl.y, p2.x, p2.y)
+    }
+
+    // Hafif nefes alan dış parlama
+    drawPath(
+        path = arcPath,
+        color = color.copy(alpha = (1f - pulseProgress) * 0.38f),
+        style = Stroke(
+            width = (5.2f + strength * 2.5f).dp.toPx(),
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round
+        )
+    )
+    // Ana keskin içbükey mavi engel çizgisi
+    drawPath(
+        path = arcPath,
+        color = color.copy(alpha = (0.72f + strength * 0.28f).coerceIn(0.7f, 1f)),
+        style = Stroke(
+            width = (2.0f + strength * 1.1f).dp.toPx(),
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round
+        )
+    )
+}
+
 private fun DrawScope.drawModemIcon(
     center: Offset,
     color: Color,
@@ -854,103 +897,6 @@ private fun DrawScope.drawPhoneIcon(
         strokeWidth = 1.1.dp.toPx(),
         cap = StrokeCap.Round
     )
-}
-
-@Composable
-private fun NodeStatusRow(
-    node: RadarNodeStatus,
-    textColor: Color,
-    subTextColor: Color,
-    emerald: Color,
-    goldIcon: Color,
-    obstacleBlue: Color,
-    dangerRed: Color,
-    emptyColor: Color
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(
-                    text = if (node.isGateway) "★ ${node.label} (${node.ip})" else "• ${node.label} (${node.ip})",
-                    fontSize = 11.sp,
-                    fontWeight = if (node.isActive) FontWeight.Bold else FontWeight.Medium,
-                    color = if (node.isActive) goldIcon else textColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (node.hasObstacle && !node.isGateway) {
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(obstacleBlue)
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = "%${node.motionScore} • +${String.format(Locale.ROOT, "%.1f", node.pingDeltaMs)}ms",
-                fontSize = 10.sp,
-                color = if (node.isActive) goldIcon else subTextColor,
-                fontFamily = FontFamily.Monospace
-            )
-        }
-        HeatMapStrip(
-            history = node.heatHistory,
-            emerald = emerald,
-            goldIcon = goldIcon,
-            dangerRed = dangerRed,
-            emptyColor = emptyColor,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(8.dp)
-        )
-    }
-}
-
-@Composable
-private fun HeatMapStrip(
-    history: List<Int>,
-    emerald: Color,
-    goldIcon: Color,
-    dangerRed: Color,
-    emptyColor: Color,
-    modifier: Modifier = Modifier
-) {
-    Canvas(modifier = modifier.clip(RoundedCornerShape(4.dp))) {
-        val totalSlots = 60
-        val slotW = size.width / totalSlots
-        val gap = (slotW * 0.16f).coerceAtLeast(1f)
-        val barW = (slotW - gap).coerceAtLeast(1f)
-        val padded = if (history.size < totalSlots) {
-            List(totalSlots - history.size) { -1 } + history
-        } else {
-            history.takeLast(totalSlots)
-        }
-
-        padded.forEachIndexed { idx, value ->
-            val color = when {
-                value < 0 -> emptyColor
-                value < 30 -> emerald.copy(alpha = 0.55f)
-                value < 60 -> emerald
-                value < 80 -> goldIcon
-                else -> dangerRed
-            }
-            drawRect(
-                color = color,
-                topLeft = Offset(idx * slotW, 0f),
-                size = Size(barW, size.height)
-            )
-        }
-    }
 }
 
 @Composable
