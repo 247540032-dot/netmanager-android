@@ -211,15 +211,9 @@ Java_com_example_networkmanager_core_LocalAiEngine_nativeGenerate(
         return env->NewStringUTF("HATA: Model cikarimi basarisiz.");
     }
 
-    // Sampler ayarla: repeat_penalty ile 'Modem: hello' gibi tekrar döngülerini engelle
+    // Sampler ayarla (5 argümanlı llama_sampler_init_penalties uyumsuzluğunu önlemek için güvenli zincir)
     auto sparams = llama_sampler_chain_default_params();
     llama_sampler* smpl = llama_sampler_chain_init(sparams);
-    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(
-        64,     // penalty_last_n
-        1.15f,  // penalty_repeat
-        0.0f,   // penalty_freq
-        0.0f    // penalty_present
-    ));
     const float safeTemp = std::max(0.0f, std::min(static_cast<float>(temperature), 1.5f));
     if (safeTemp <= 0.01f) {
         llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
