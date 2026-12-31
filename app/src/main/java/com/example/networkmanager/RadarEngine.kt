@@ -1,12 +1,20 @@
 package com.example.networkmanager.core
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.net.wifi.WifiManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import kotlin.math.abs
+import kotlin.math.log10
 import kotlin.math.sqrt
 
 enum class RadarSensitivity(
@@ -19,6 +27,42 @@ enum class RadarSensitivity(
     HIGH("Yüksek", 0.9f, 4.0f)
 }
 
+enum class AcousticDirection(val label: String) {
+    NONE("Sessiz"),
+    LEFT("Sol"),
+    CENTER("Merkez"),
+    RIGHT("Sağ")
+}
+
+data class RadarTargetNode(
+    val ip: String,
+    val label: String,
+    val isGateway: Boolean = false
+)
+
+data class RadarNodeStatus(
+    val ip: String,
+    val label: String,
+    val isGateway: Boolean,
+    val baselinePingMs: Float,
+    val currentPingMs: Float,
+    val pingDeltaMs: Float,
+    val motionScore: Int, // 0..100
+    val isActive: Boolean,
+    val heatHistory: List<Int> = emptyList() // Son 60 saniye yoğunluk (0..100)
+)
+
+data class RadarAcousticState(
+    val enabled: Boolean = false,
+    val isStereo: Boolean = false,
+    val levelScore: Int = 0, // 0..100
+    val leftLevel: Int = 0,
+    val rightLevel: Int = 0,
+    val dbLevel: Float = -90f,
+    val isSoundDetected: Boolean = false,
+    val direction: AcousticDirection = AcousticDirection.NONE
+)
+
 data class RadarSample(
     val timestampMs: Long,
     val rssiDbm: Int,
@@ -26,7 +70,9 @@ data class RadarSample(
     val rssiDelta: Float,
     val pingDelta: Float,
     val motionScore: Int, // 0..100
-    val isMotionDetected: Boolean
+    val isMotionDetected: Boolean,
+    val acousticScore: Int = 0,
+    val acousticDirection: AcousticDirection = AcousticDirection.NONE
 )
 
 data class RadarSnapshot(
@@ -42,6 +88,10 @@ data class RadarSnapshot(
     val motionScore: Int = 0, // 0..100
     val isMotionDetected: Boolean = false,
     val estimatedRangeText: String = "—",
+    val activeZoneLabel: String? = null,
+    val nodeStatuses: List<RadarNodeStatus> = emptyList(),
+    val globalHeatHistory: List<Int> = emptyList(), // Son 60 sn genel yoğunluk
+    val acoustic: RadarAcousticState = RadarAcousticState(),
     val samples: List<RadarSample> = emptyList(),
     val sensitivity: RadarSensitivity = RadarSensitivity.MEDIUM
 )
@@ -49,43 +99,244 @@ data class RadarSnapshot(
 class RadarEngine(private val context: Context) {
 
     private val maxHistorySize = 48
+    private val maxHeatBuckets = 60 // 60 saniyelik ısı haritası
     private val calibrationTargetCount = 12
     private val ipv4Regex = Regex("""^((25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(25[0-5]|2[0-4]\d|[01]?\d\d?)$""")
     private val pingTimeRegex = Regex("""time[=<]\s*([\d.]+)\s*ms""")
 
-    private var rssiCalibrationBuffer = mutableListOf<Int>()
-    private var pingCalibrationBuffer = mutableListOf<Float>()
+    private val rssiCalibrationBuffer = mutableListOf<Int>()
+    private val pingCalibrationBuffers = mutableMapOf<String, MutableList<Float>>()
+    private val baselinePings = mutableMapOf<String, Float>()
+    private val nodeHeatHistories = mutableMapOf<String, MutableList<Int>>()
+    private val globalHeatHistory = mutableListOf<Int>()
     private val history = mutableListOf<RadarSample>()
 
     private var baselineRssi: Float = -50f
     private var baselinePing: Float = 5f
-    private var baselineRssiStd: Float = 0.8f
-    private var baselinePingStd: Float = 1.5f
     private var isCalibrated: Boolean = false
+    private var lastHeatSecondMs: Long = 0L
+    private var currentSecondMaxScore: Int = 0
+    private val currentSecondNodeMax = mutableMapOf<String, Int>()
+
+    // Akustik (Mikrofon) durumu
+    private var audioRecord: AudioRecord? = null
+    private var audioIsStereo: Boolean = false
+    private var acousticEnabled: Boolean = false
+    private var audioBufferSize: Int = 0
+    private var audioShortBuffer: ShortArray = ShortArray(0)
 
     fun resetCalibration() {
         rssiCalibrationBuffer.clear()
-        pingCalibrationBuffer.clear()
+        pingCalibrationBuffers.clear()
+        baselinePings.clear()
+        nodeHeatHistories.clear()
+        globalHeatHistory.clear()
         history.clear()
+        currentSecondNodeMax.clear()
+        currentSecondMaxScore = 0
+        lastHeatSecondMs = 0L
         isCalibrated = false
-        baselineRssiStd = 0.8f
-        baselinePingStd = 1.5f
     }
 
-    suspend fun sample(
-        targetIp: String,
+    @SuppressLint("MissingPermission")
+    fun setAcousticEnabled(enabled: Boolean): Boolean {
+        if (!enabled) {
+            stopAudioInternal()
+            acousticEnabled = false
+            return true
+        }
+        if (acousticEnabled && audioRecord != null) {
+            return true
+        }
+        return startAudioInternal().also { ok ->
+            acousticEnabled = ok
+        }
+    }
+
+    fun release() {
+        stopAudioInternal()
+        acousticEnabled = false
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startAudioInternal(): Boolean {
+        stopAudioInternal()
+        val sampleRate = 16000
+        val encoding = AudioFormat.ENCODING_PCM_16BIT
+
+        // Önce Stereo (Sol/Sağ yön tahmini için) dene, desteklenmezse Mono'ya düş
+        val attempts = listOf(
+            AudioFormat.CHANNEL_IN_STEREO to true,
+            AudioFormat.CHANNEL_IN_MONO to false
+        )
+
+        for ((channelConfig, isStereo) in attempts) {
+            try {
+                val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelConfig, encoding)
+                if (minBuf <= 0) continue
+                val bufSize = (minBuf * 2).coerceAtLeast(if (isStereo) 4096 else 2048)
+                val recorder = AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    sampleRate,
+                    channelConfig,
+                    encoding,
+                    bufSize
+                )
+                if (recorder.state == AudioRecord.STATE_INITIALIZED) {
+                    recorder.startRecording()
+                    audioRecord = recorder
+                    audioIsStereo = isStereo
+                    audioBufferSize = bufSize
+                    audioShortBuffer = ShortArray((bufSize / 2).coerceAtLeast(512))
+                    return true
+                } else {
+                    recorder.release()
+                }
+            } catch (_: Exception) {
+                // Bir sonraki kanal yapılandırmasını dene
+            }
+        }
+        return false
+    }
+
+    private fun stopAudioInternal() {
+        try {
+            audioRecord?.let { rec ->
+                if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    rec.stop()
+                }
+                rec.release()
+            }
+        } catch (_: Exception) {
+            // Sessizce kapat
+        } finally {
+            audioRecord = null
+            audioIsStereo = false
+            audioBufferSize = 0
+        }
+    }
+
+    private fun readAcousticState(): RadarAcousticState {
+        val rec = audioRecord
+        if (!acousticEnabled || rec == null) {
+            return RadarAcousticState(enabled = false)
+        }
+        return try {
+            val readCount = rec.read(
+                audioShortBuffer,
+                0,
+                audioShortBuffer.size.coerceAtMost(2048)
+            )
+            if (readCount <= 0) {
+                return RadarAcousticState(enabled = true, isStereo = audioIsStereo)
+            }
+
+            if (audioIsStereo && readCount >= 2) {
+                var sumL = 0.0
+                var sumR = 0.0
+                var pairs = 0
+                var i = 0
+                while (i + 1 < readCount) {
+                    val l = audioShortBuffer[i].toDouble()
+                    val r = audioShortBuffer[i + 1].toDouble()
+                    sumL += l * l
+                    sumR += r * r
+                    pairs++
+                    i += 2
+                }
+                if (pairs == 0) {
+                    return RadarAcousticState(enabled = true, isStereo = true)
+                }
+                val rmsL = sqrt(sumL / pairs).coerceAtLeast(1.0)
+                val rmsR = sqrt(sumR / pairs).coerceAtLeast(1.0)
+                val rmsMax = maxOf(rmsL, rmsR)
+
+                val db = (20.0 * log10(rmsMax / 32767.0)).toFloat().coerceIn(-90f, 0f)
+                val leftScore = (((20.0 * log10(rmsL / 32767.0)) + 60.0) / 50.0 * 100.0)
+                    .toInt().coerceIn(0, 100)
+                val rightScore = (((20.0 * log10(rmsR / 32767.0)) + 60.0) / 50.0 * 100.0)
+                    .toInt().coerceIn(0, 100)
+                val levelScore = maxOf(leftScore, rightScore)
+                val isDetected = levelScore >= 32
+
+                val direction = when {
+                    !isDetected -> AcousticDirection.NONE
+                    rmsL > rmsR * 1.28 -> AcousticDirection.LEFT
+                    rmsR > rmsL * 1.28 -> AcousticDirection.RIGHT
+                    else -> AcousticDirection.CENTER
+                }
+
+                RadarAcousticState(
+                    enabled = true,
+                    isStereo = true,
+                    levelScore = levelScore,
+                    leftLevel = leftScore,
+                    rightLevel = rightScore,
+                    dbLevel = db,
+                    isSoundDetected = isDetected,
+                    direction = direction
+                )
+            } else {
+                var sum = 0.0
+                for (i in 0 until readCount) {
+                    val s = audioShortBuffer[i].toDouble()
+                    sum += s * s
+                }
+                val rms = sqrt(sum / readCount).coerceAtLeast(1.0)
+                val db = (20.0 * log10(rms / 32767.0)).toFloat().coerceIn(-90f, 0f)
+                val score = ((db + 60f) / 50f * 100f).toInt().coerceIn(0, 100)
+                val isDetected = score >= 32
+                RadarAcousticState(
+                    enabled = true,
+                    isStereo = false,
+                    levelScore = score,
+                    leftLevel = score,
+                    rightLevel = score,
+                    dbLevel = db,
+                    isSoundDetected = isDetected,
+                    direction = if (isDetected) AcousticDirection.CENTER else AcousticDirection.NONE
+                )
+            }
+        } catch (_: Exception) {
+            RadarAcousticState(enabled = true, isStereo = audioIsStereo)
+        }
+    }
+
+    suspend fun sampleMulti(
+        nodes: List<RadarTargetNode>,
         sensitivity: RadarSensitivity
     ): RadarSnapshot = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
+        val effectiveNodes = if (nodes.isNotEmpty()) {
+            nodes.take(4)
+        } else {
+            listOf(RadarTargetNode(ip = "192.168.1.1", label = "Modem", isGateway = true))
+        }
+        val primaryNode = effectiveNodes.firstOrNull { it.isGateway } ?: effectiveNodes.first()
+
         val rssi = readWifiRssiDbm()
-        val pingMs = measurePingMs(targetIp)
+        val acoustic = readAcousticState()
+
+        // Tüm referans noktalarına paralel ping at
+        val pingResults: List<Pair<RadarTargetNode, Float>> = coroutineScope {
+            effectiveNodes.map { node ->
+                async {
+                    node to measurePingMs(node.ip)
+                }
+            }.awaitAll()
+        }
+
+        val primaryPingMs = pingResults.firstOrNull { it.first.ip == primaryNode.ip }?.second ?: 0f
 
         if (!isCalibrated) {
             if (rssi in -119..-1) {
                 rssiCalibrationBuffer.add(rssi)
             }
-            if (pingMs > 0f) {
-                pingCalibrationBuffer.add(pingMs)
+            pingResults.forEach { (node, ping) ->
+                if (ping > 0f) {
+                    val buf = pingCalibrationBuffers.getOrPut(node.ip) { mutableListOf() }
+                    buf.add(ping)
+                }
             }
 
             val progress = (rssiCalibrationBuffer.size.toFloat() / calibrationTargetCount.toFloat())
@@ -93,52 +344,143 @@ class RadarEngine(private val context: Context) {
 
             if (rssiCalibrationBuffer.size >= calibrationTargetCount) {
                 baselineRssi = rssiCalibrationBuffer.average().toFloat()
-                baselineRssiStd = calcStdDev(rssiCalibrationBuffer.map { it.toFloat() }, baselineRssi)
-                    .coerceAtLeast(0.5f)
-
-                if (pingCalibrationBuffer.isNotEmpty()) {
-                    baselinePing = pingCalibrationBuffer.average().toFloat()
-                    baselinePingStd = calcStdDev(pingCalibrationBuffer, baselinePing)
-                        .coerceAtLeast(1.0f)
+                pingResults.forEach { (node, _) ->
+                    val buf = pingCalibrationBuffers[node.ip]
+                    if (!buf.isNullOrEmpty()) {
+                        baselinePings[node.ip] = buf.average().toFloat()
+                    }
                 }
+                baselinePing = baselinePings[primaryNode.ip] ?: 5f
                 isCalibrated = true
+                lastHeatSecondMs = now
+            }
+
+            val calibratingStatuses = pingResults.map { (node, ping) ->
+                RadarNodeStatus(
+                    ip = node.ip,
+                    label = node.label,
+                    isGateway = node.isGateway,
+                    baselinePingMs = baselinePings[node.ip] ?: 0f,
+                    currentPingMs = ping,
+                    pingDeltaMs = 0f,
+                    motionScore = 0,
+                    isActive = false,
+                    heatHistory = nodeHeatHistories[node.ip]?.toList() ?: emptyList()
+                )
             }
 
             return@withContext RadarSnapshot(
-                targetIp = targetIp,
+                targetIp = primaryNode.ip,
                 isCalibrating = !isCalibrated,
                 calibrationProgress = progress,
                 baselineRssiDbm = baselineRssi,
                 baselinePingMs = baselinePing,
                 currentRssiDbm = rssi,
-                currentPingMs = pingMs,
+                currentPingMs = primaryPingMs,
+                nodeStatuses = calibratingStatuses,
+                globalHeatHistory = globalHeatHistory.toList(),
+                acoustic = acoustic,
                 samples = history.toList(),
                 sensitivity = sensitivity
             )
         }
 
         val rssiDelta = if (rssi in -119..-1) abs(rssi - baselineRssi) else 0f
-        val pingDelta = if (pingMs > 0f) abs(pingMs - baselinePing) else 0f
-
         val rssiScore = ((rssiDelta / (sensitivity.rssiThresholdDb * 2.2f)) * 100f).coerceIn(0f, 100f)
-        val pingScore = ((pingDelta / (sensitivity.pingThresholdMs * 2.2f)) * 100f).coerceIn(0f, 100f)
 
-        val combinedScore = ((rssiScore * 0.65f) + (pingScore * 0.35f))
-            .toInt()
+        // Her referans noktasının sapmasını ve skorunu hesapla
+        val nodeStatuses = pingResults.map { (node, ping) ->
+            val nodeBase = baselinePings[node.ip] ?: if (ping > 0f) ping else baselinePing
+            val nodeDelta = if (ping > 0f) abs(ping - nodeBase) else 0f
+            val nodePingScore = ((nodeDelta / (sensitivity.pingThresholdMs * 2.2f)) * 100f)
+                .coerceIn(0f, 100f)
+            val nodeScore = if (node.isGateway) {
+                ((rssiScore * 0.55f) + (nodePingScore * 0.45f)).toInt().coerceIn(0, 100)
+            } else {
+                nodePingScore.toInt().coerceIn(0, 100)
+            }
+            val isNodeActive = nodeDelta >= sensitivity.pingThresholdMs ||
+                (node.isGateway && rssiDelta >= sensitivity.rssiThresholdDb) ||
+                nodeScore >= 55
+
+            if (!isNodeActive && ping > 0f) {
+                baselinePings[node.ip] = (nodeBase * 0.96f) + (ping * 0.04f)
+            }
+
+            val prevMax = currentSecondNodeMax[node.ip] ?: 0
+            if (nodeScore > prevMax) {
+                currentSecondNodeMax[node.ip] = nodeScore
+            }
+
+            RadarNodeStatus(
+                ip = node.ip,
+                label = node.label,
+                isGateway = node.isGateway,
+                baselinePingMs = baselinePings[node.ip] ?: nodeBase,
+                currentPingMs = ping,
+                pingDeltaMs = nodeDelta,
+                motionScore = nodeScore,
+                isActive = isNodeActive,
+                heatHistory = nodeHeatHistories[node.ip]?.toList() ?: emptyList()
+            )
+        }
+
+        val primaryStatus = nodeStatuses.firstOrNull { it.ip == primaryNode.ip } ?: nodeStatuses.first()
+        val bestNode = nodeStatuses.maxByOrNull { it.motionScore }
+        val combinedScore = maxOf(primaryStatus.motionScore, bestNode?.motionScore ?: 0)
             .coerceIn(0, 100)
+        val isMotion = nodeStatuses.any { it.isActive } || combinedScore >= 55
 
-        val isMotion = rssiDelta >= sensitivity.rssiThresholdDb ||
-            pingDelta >= sensitivity.pingThresholdMs ||
-            combinedScore >= 55
+        val activeZoneLabel = if (isMotion) {
+            bestNode?.label
+        } else {
+            null
+        }
+
+        // Ortam hareketsizken bazal RSSI'yi yavaşça güncelle
+        if (!isMotion && rssi in -119..-1) {
+            baselineRssi = (baselineRssi * 0.96f) + (rssi * 0.04f)
+            baselinePing = baselinePings[primaryNode.ip] ?: baselinePing
+        }
+
+        // 60 Saniye Isı Haritası kovalarını her 1 saniyede bir ilerlet
+        if (combinedScore > currentSecondMaxScore) {
+            currentSecondMaxScore = combinedScore
+        }
+        if (lastHeatSecondMs == 0L) {
+            lastHeatSecondMs = now
+        }
+        if (now - lastHeatSecondMs >= 1000L) {
+            globalHeatHistory.add(currentSecondMaxScore)
+            if (globalHeatHistory.size > maxHeatBuckets) {
+                globalHeatHistory.removeAt(0)
+            }
+            nodeStatuses.forEach { st ->
+                val list = nodeHeatHistories.getOrPut(st.ip) { mutableListOf() }
+                list.add(currentSecondNodeMax[st.ip] ?: st.motionScore)
+                if (list.size > maxHeatBuckets) {
+                    list.removeAt(0)
+                }
+            }
+            currentSecondMaxScore = 0
+            currentSecondNodeMax.clear()
+            lastHeatSecondMs = now
+        }
+
+        val finalStatuses = nodeStatuses.map { st ->
+            st.copy(heatHistory = nodeHeatHistories[st.ip]?.toList() ?: emptyList())
+        }
 
         val sample = RadarSample(
             timestampMs = now,
             rssiDbm = rssi,
-            pingMs = pingMs,
+            pingMs = primaryPingMs,
             rssiDelta = rssiDelta,
-            pingDelta = pingDelta,
+            pingDelta = primaryStatus.pingDeltaMs,
             motionScore = combinedScore,
-            isMotionDetected = isMotion
+            isMotionDetected = isMotion,
+            acousticScore = acoustic.levelScore,
+            acousticDirection = acoustic.direction
         )
 
         history.add(sample)
@@ -146,33 +488,36 @@ class RadarEngine(private val context: Context) {
             history.removeAt(0)
         }
 
-        // Ortam hareketsizken bazal değerleri yavaşça güncelle (ortam kaymasını engeller)
-        if (!isMotion && rssi in -119..-1) {
-            baselineRssi = (baselineRssi * 0.96f) + (rssi * 0.04f)
-            if (pingMs > 0f) {
-                baselinePing = (baselinePing * 0.96f) + (pingMs * 0.04f)
-            }
-        }
-
-        val rangeText = estimateRangeText(rssi, isMotion)
-
         RadarSnapshot(
-            targetIp = targetIp,
+            targetIp = primaryNode.ip,
             isCalibrating = false,
             calibrationProgress = 1f,
             baselineRssiDbm = baselineRssi,
             baselinePingMs = baselinePing,
             currentRssiDbm = rssi,
-            currentPingMs = pingMs,
+            currentPingMs = primaryPingMs,
             rssiDeviationDb = rssiDelta,
-            pingDeviationMs = pingDelta,
+            pingDeviationMs = primaryStatus.pingDeltaMs,
             motionScore = combinedScore,
             isMotionDetected = isMotion,
-            estimatedRangeText = rangeText,
+            estimatedRangeText = estimateRangeText(rssi, isMotion),
+            activeZoneLabel = activeZoneLabel,
+            nodeStatuses = finalStatuses,
+            globalHeatHistory = globalHeatHistory.toList(),
+            acoustic = acoustic,
             samples = history.toList(),
             sensitivity = sensitivity
         )
     }
+
+    // Tek hedefli geriye dönük uyumluluk metodu
+    suspend fun sample(
+        targetIp: String,
+        sensitivity: RadarSensitivity
+    ): RadarSnapshot = sampleMulti(
+        nodes = listOf(RadarTargetNode(ip = targetIp, label = "Modem", isGateway = true)),
+        sensitivity = sensitivity
+    )
 
     private fun readWifiRssiDbm(): Int {
         return try {
@@ -202,12 +547,6 @@ class RadarEngine(private val context: Context) {
         } catch (_: Exception) {
             0f
         }
-    }
-
-    private fun calcStdDev(values: List<Float>, mean: Float): Float {
-        if (values.size < 2) return 0f
-        val variance = values.map { (it - mean) * (it - mean) }.average().toFloat()
-        return sqrt(variance)
     }
 
     private fun estimateRangeText(rssi: Int, isMotion: Boolean): String {
