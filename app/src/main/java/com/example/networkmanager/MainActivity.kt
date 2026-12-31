@@ -40,6 +40,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.networkmanager.core.IntentAction
 import com.example.networkmanager.core.IntentEngine
+import com.example.networkmanager.core.RadarEngine
+import com.example.networkmanager.core.RadarSensitivity
+import com.example.networkmanager.core.RadarSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -61,6 +64,7 @@ fun NetManagerApp() {
     val scope = rememberCoroutineScope()
     val networkManager = remember { NetworkManager() }
     val intentEngine = remember { IntentEngine() }
+    val radarEngine = remember { RadarEngine(context) }
 
     var isDarkTheme by remember { mutableStateOf(true) }
     var isScanning by remember { mutableStateOf(false) }
@@ -80,6 +84,11 @@ fun NetManagerApp() {
     var blockedDevices by remember { mutableStateOf<Set<String>>(emptySet()) }
     var surfaceResults by remember { mutableStateOf<Map<String, SurfaceScanResult>>(emptyMap()) }
 
+    var radarSensitivity by remember { mutableStateOf(RadarSensitivity.MEDIUM) }
+    var radarSnapshot by remember {
+        mutableStateOf(RadarSnapshot(sensitivity = RadarSensitivity.MEDIUM))
+    }
+
     var aiInput by remember { mutableStateOf("") }
     var aiMessages by remember {
         mutableStateOf(
@@ -90,7 +99,7 @@ fun NetManagerApp() {
     }
 
     var showLogsDialog by remember { mutableStateOf(false) }
-    var selectedTab by remember { mutableStateOf(0) } // 0: Cihazlar, 1: AI Komut, 2: Yüzey & Keşif
+    var selectedTab by remember { mutableStateOf(0) } // 0: Cihazlar, 1: AI Komut, 2: Yüzey & Keşif, 3: Wi-Fi Radar
 
     // Başlangıçta root kontrolü ve ilk ağ geçidi özeti
     LaunchedEffect(Unit) {
@@ -111,6 +120,22 @@ fun NetManagerApp() {
             val list = withContext(Dispatchers.IO) { networkManager.getTrafficEntries(ip) }
             trafficEntries = list
             delay(1200)
+        }
+    }
+
+    // Wi-Fi Radar sekmesi açıkken yüksek frekanslı RSSI + Ping ölçümü yap
+    LaunchedEffect(selectedTab, radarSensitivity, gatewayInfo?.gatewayIp) {
+        if (selectedTab != 3) return@LaunchedEffect
+        val targetIp = gatewayInfo?.gatewayIp
+            ?: devices.firstOrNull { it.isGateway }?.ip
+            ?: "192.168.1.1"
+        while (selectedTab == 3) {
+            val snap = radarEngine.sample(
+                targetIp = targetIp,
+                sensitivity = radarSensitivity
+            )
+            radarSnapshot = snap
+            delay(250)
         }
     }
 
@@ -596,12 +621,13 @@ fun NetManagerApp() {
             // Sekme Çubuğu
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 listOf(
                     0 to "Cihazlar (${devices.size})",
                     1 to "AI Komut",
-                    2 to "Yüzey & Keşif"
+                    2 to "Yüzey",
+                    3 to "Radar"
                 ).forEach { (idx, title) ->
                     val selected = selectedTab == idx
                     Button(
@@ -615,7 +641,7 @@ fun NetManagerApp() {
                             backgroundColor = if (selected) emeraldDark else cardBg,
                             contentColor = if (selected) Color.White else textColor
                         ),
-                        contentPadding = PaddingValues(horizontal = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp),
                         elevation = ButtonDefaults.elevation(0.dp)
                     ) {
                         Text(
@@ -1194,6 +1220,36 @@ fun NetManagerApp() {
                             }
                         }
                     }
+                }
+
+                3 -> {
+                    val gwIp = gatewayInfo?.gatewayIp
+                        ?: devices.firstOrNull { it.isGateway }?.ip
+                        ?: "192.168.1.1"
+                    val targetLabel = if (gatewayInfo?.ssid != null) {
+                        "${gatewayInfo?.ssid} ($gwIp)"
+                    } else {
+                        "Modem ($gwIp)"
+                    }
+
+                    RadarScreen(
+                        snapshot = radarSnapshot,
+                        isDarkTheme = isDarkTheme,
+                        targetLabel = targetLabel,
+                        onCalibrate = {
+                            radarEngine.resetCalibration()
+                            radarSnapshot = RadarSnapshot(
+                                targetIp = gwIp,
+                                isCalibrating = true,
+                                calibrationProgress = 0f,
+                                sensitivity = radarSensitivity
+                            )
+                        },
+                        onSensitivityChange = { newSens ->
+                            radarSensitivity = newSens
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
         }
